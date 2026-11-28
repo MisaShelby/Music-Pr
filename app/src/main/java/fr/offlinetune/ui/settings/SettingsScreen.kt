@@ -73,9 +73,24 @@ fun SettingsScreen(padding: PaddingValues) {
 
     var showCustom by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
     if (showCustom) { CustomSourcesScreen(padding) { showCustom = false }; return }
+    var showLook by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
+    if (showLook) { androidx.activity.compose.BackHandler { showLook = false }; AppearanceScreen(padding) { showLook = false }; return }
+    var showLock by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
+    if (showLock) { androidx.activity.compose.BackHandler { showLock = false }; LockLookScreen(padding) { showLock = false }; return }
 
     Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
         Text("Réglages", style = MaterialTheme.typography.displaySmall, modifier = Modifier.padding(top = 16.dp, bottom = 8.dp))
+
+        Group("Affichage")
+        Clickable(
+            "Apparence de l'appli",
+            (fr.offlinetune.settings.LOOK_PRESETS.firstOrNull { it.look.copy(textScale = s.look.textScale) == s.look }?.name ?: "Personnalisée") +
+                " · couleurs, fond, effet verre, coins, taille du texte",
+        ) { showLook = true }
+        Clickable(
+            "Écran de verrouillage",
+            (if (s.lockScreenPlayer) "Activé" else "Désactivé") + " · heure, widget, affichage de la chanson",
+        ) { showLock = true }
 
         Group("Sources")
         Clickable(
@@ -111,23 +126,31 @@ fun SettingsScreen(padding: PaddingValues) {
             s.autoMix,
         ) { v -> update { it.copy(autoMix = v) } }
         Toggle("Fondu à la pause et à la reprise", "Le son baisse doucement au lieu de s'arrêter net.", s.pauseFade) { v -> update { it.copy(pauseFade = v) } }
-        val ctx = LocalContext.current
-        val overlayOk = android.provider.Settings.canDrawOverlays(ctx)
+        // Bit-perfect (DAC USB): the reason shows under the option when it cannot work right now.
+        val bitPerfect by fr.offlinetune.playback.BitPerfect.state.collectAsState()
+        val bpContext = androidx.compose.ui.platform.LocalContext.current
+        val bpReason = androidx.compose.runtime.remember(bitPerfect, s.bitPerfect) { fr.offlinetune.playback.BitPerfect.availability(bpContext) }
         Toggle(
-            "Écran de verrouillage avec spectre",
-            "Pendant la lecture, l'écran verrouillé affiche l'heure, la pochette, le spectre animé et les boutons. " +
-                "Glissez vers le haut pour déverrouiller." +
-                if (s.lockScreenPlayer && !overlayOk) " Autorisation « Affichage par-dessus les autres applis » manquante : touchez pour l'accorder." else "",
-            s.lockScreenPlayer,
+            "Bit-perfect (DAC USB)",
+            when (val st = bitPerfect) {
+                is fr.offlinetune.playback.BitPerfectState.TrackNotAccepted -> "Ce morceau (${st.format}) n'est pas envoyé tel quel au DAC : l'appli ne sait l'envoyer tel quel qu'en 16 bits, à une fréquence que le DAC accepte."
+                is fr.offlinetune.playback.BitPerfectState.Pending -> "Prêt sur ${st.device} : s'applique à partir du prochain morceau."
+                is fr.offlinetune.playback.BitPerfectState.Active -> "Actif sur ${st.device} : le son part tel quel, sans rééchantillonnage ni effet. Égaliseur, 8D, normalisation et fondus sont en pause."
+                else -> bpReason ?: "Le son part tel quel vers le DAC, sans rééchantillonnage ni effet."
+            },
+            s.bitPerfect,
+        ) { v -> update { it.copy(bitPerfect = v) } }
+        val btPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> update { it.copy(resumeOnBluetooth = ok) } }
+        Toggle(
+            "Lecture à la connexion Bluetooth",
+            "Quand une enceinte, un casque ou la voiture se connecte, la dernière chanson de cette appli reprend " +
+                "(sauf si une autre musique joue déjà). Les boutons Bluetooth commandent alors cette appli.",
+            s.resumeOnBluetooth,
         ) { v ->
-            update { it.copy(lockScreenPlayer = v) }
-            // Android only lets the app show its screen when the phone goes to sleep with this permission.
-            if (v && !android.provider.Settings.canDrawOverlays(ctx)) {
-                ctx.startActivity(
-                    android.content.Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:" + ctx.packageName))
-                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
-                )
-            }
+            if (v && android.os.Build.VERSION.SDK_INT >= 31 &&
+                androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.BLUETOOTH_CONNECT) != android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) btPermission.launch(android.Manifest.permission.BLUETOOTH_CONNECT)
+            else update { it.copy(resumeOnBluetooth = v) }
         }
 
         Group("Paroles")

@@ -1,5 +1,7 @@
 package fr.offlinetune.ui.library
 
+import androidx.compose.material.icons.rounded.FileOpen
+import fr.offlinetune.ui.theme.rounded
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -47,6 +49,7 @@ import fr.offlinetune.ui.CoverImage
 import fr.offlinetune.ui.Covers
 import fr.offlinetune.ui.player.NewPlaylistDialog
 import fr.offlinetune.ui.theme.Ink
+import fr.offlinetune.library.smartShuffled
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -64,7 +67,40 @@ fun PlaylistsTab(app: App, onOpen: (Playlist) -> Unit) {
     val playlists by app.library.playlists.collectAsState()
     val scope = rememberCoroutineScope()
     var creating by remember { mutableStateOf(false) }
+    // « Importer »: a .m3u / .m3u8 from the phone (other player, PC) becomes one of the music folder's lists.
+    val importer = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val (text, name) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val bytes = runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+                val n = androidx.documentfile.provider.DocumentFile.fromSingleUri(context, uri)?.name?.substringBeforeLast('.') ?: "Liste importée"
+                bytes?.let { fr.offlinetune.core.playlist.M3u8.decode(it).first } to n
+            }
+            if (text == null) { android.widget.Toast.makeText(context, "Fichier illisible", android.widget.Toast.LENGTH_SHORT).show(); return@launch }
+            val (p, found, missing) = app.library.importPlaylist(name, text)
+            android.widget.Toast.makeText(
+                context,
+                when {
+                    p == null -> "Choisissez d'abord le dossier de la musique"
+                    missing > 0 -> "« ${p.name} » : $found morceaux, $missing introuvables dans votre bibliothèque"
+                    else -> "« ${p.name} » importée : $found morceaux"
+                },
+                android.widget.Toast.LENGTH_LONG,
+            ).show()
+        }
+    }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
+        item {
+            Row(
+                Modifier.fillMaxWidth().clickable { importer.launch(arrayOf("audio/x-mpegurl", "audio/mpegurl", "application/vnd.apple.mpegurl", "application/x-mpegurl", "*/*")) }
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(androidx.compose.material.icons.Icons.Rounded.FileOpen, null, tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.width(12.dp))
+                Text("Importer une liste (.m3u8)", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleMedium)
+            }
+        }
         item {
             Row(
                 Modifier.fillMaxWidth().clickable { creating = true }.padding(horizontal = 20.dp, vertical = 14.dp),
@@ -87,7 +123,7 @@ fun PlaylistsTab(app: App, onOpen: (Playlist) -> Unit) {
                 Modifier.fillMaxWidth().clickable { onOpen(p) }.padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                CoverImage(first?.let { Covers.key(it.coverUri, it.uri) }, RoundedCornerShape(12.dp), Modifier.size(56.dp), size = 160)
+                CoverImage(first?.let { Covers.key(it.coverUri, it.uri) }, rounded(12.dp), Modifier.size(56.dp), size = 160)
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
                     Text(p.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -124,7 +160,7 @@ fun PlaylistDetail(app: App, uri: String, onGone: () -> Unit, onRenamed: (fr.off
                 Icon(Icons.Rounded.PlayArrow, null); Spacer(Modifier.width(6.dp)); Text("Lire")
             }
             Spacer(Modifier.width(8.dp))
-            FilledTonalButton(onClick = { app.player.playList(playable.shuffled().map { it.playable() }, 0) }, enabled = playable.isNotEmpty()) {
+            FilledTonalButton(onClick = { app.player.playList(playable.smartShuffled(app.library.stats).map { it.playable() }, 0) }, enabled = playable.isNotEmpty()) {
                 Icon(Icons.Rounded.Shuffle, null); Spacer(Modifier.width(6.dp)); Text("Aléatoire")
             }
             Spacer(Modifier.weight(1f))
@@ -145,7 +181,7 @@ fun PlaylistDetail(app: App, uri: String, onGone: () -> Unit, onRenamed: (fr.off
                     }.padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    CoverImage(t?.let { Covers.key(it.coverUri, it.uri) }, RoundedCornerShape(8.dp), Modifier.size(44.dp), size = 128)
+                    CoverImage(t?.let { Covers.key(it.coverUri, it.uri) }, rounded(8.dp), Modifier.size(44.dp), size = 128)
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(

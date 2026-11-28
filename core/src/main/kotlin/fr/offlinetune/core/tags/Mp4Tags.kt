@@ -49,11 +49,13 @@ object Mp4Tags {
         kept.forEach { body.write(data, it.start, it.size) }
         // Keep every existing item we don't rewrite (cover/lyrics only when none are given), and other udta children.
         val oldItems = oldIlstItems(data, moov)
+        // ISRC, barcode, label, copyright: null = keep what the file has, "" = remove, else replace.
         val rewritten = setOf("©nam", "©ART", "©alb", "aART", "©day", "©gen", "trkn", "©too") +
+            listOfNotNull(info.copyright?.let { "cprt" }, info.isrc?.let { "----:ISRC" }, info.barcode?.let { "----:BARCODE" }, info.label?.let { "----:LABEL" }) +
             (if (cover != null) setOf("covr") else emptySet()) + (if (lyrics != null) setOf("©lyr") else emptySet())
         val oldUdta = moovKids.firstOrNull { it.type == "udta" }
         val otherUdta = oldUdta?.let { u -> children(data, u.bodyStart, u.end).filter { it.type != "meta" }.map { data.copyOfRange(it.start, it.end) } } ?: emptyList()
-        body.write(udta(info, cover, lyrics, keep = oldItems.filterKeys { it !in rewritten }.values.toList(), otherUdta = otherUdta))
+        body.write(udta(info, cover, lyrics, keep = oldItems.filter { it.first !in rewritten }.map { it.second }, otherUdta = otherUdta))
         val newMoov = box("moov", body.toByteArray())
 
         val delta = newMoov.size - moov.size
@@ -84,11 +86,21 @@ object Mp4Tags {
         }
     }
 
-    private fun oldIlstItems(data: ByteArray, moov: Box): Map<String, ByteArray> {
-        val udta = children(data, moov.bodyStart, moov.end).firstOrNull { it.type == "udta" } ?: return emptyMap()
-        val meta = children(data, udta.bodyStart, udta.end).firstOrNull { it.type == "meta" } ?: return emptyMap()
-        val ilst = children(data, meta.bodyStart + 4, meta.end).firstOrNull { it.type == "ilst" } ?: return emptyMap()
-        return children(data, ilst.bodyStart, ilst.end).associate { it.type to data.copyOfRange(it.start, it.end) }
+    /**
+     * Existing ilst items as (key, raw bytes), in order. A list, not a map: there are often several « ---- » items
+     * (ReplayGain, MusicBrainz…), each keyed by its name as « ----:NAME ».
+     */
+    private fun oldIlstItems(data: ByteArray, moov: Box): List<Pair<String, ByteArray>> {
+        val udta = children(data, moov.bodyStart, moov.end).firstOrNull { it.type == "udta" } ?: return emptyList()
+        val meta = children(data, udta.bodyStart, udta.end).firstOrNull { it.type == "meta" } ?: return emptyList()
+        val ilst = children(data, meta.bodyStart + 4, meta.end).firstOrNull { it.type == "ilst" } ?: return emptyList()
+        return children(data, ilst.bodyStart, ilst.end).map { itemKey(data, it) to data.copyOfRange(it.start, it.end) }
+    }
+
+    private fun itemKey(data: ByteArray, item: Box): String {
+        if (item.type != "----") return item.type
+        val name = children(data, item.bodyStart, item.end).firstOrNull { it.type == "name" } ?: return item.type
+        return "----:" + String(data, name.bodyStart + 4, name.end - name.bodyStart - 4, Charsets.UTF_8).uppercase()
     }
 
     private fun udta(info: TrackInfo, cover: ByteArray?, lyrics: String?, keep: List<ByteArray> = emptyList(), otherUdta: List<ByteArray> = emptyList()): ByteArray {
@@ -107,6 +119,17 @@ object Mp4Tags {
             items.write(item("covr", if (png) 14 else 13, it))
         }
         text("©lyr", lyrics)
+        text("cprt", info.copyright)
+        fun freeform(name: String, v: String?) {
+            if (v.isNullOrBlank()) return
+            val mean = box("mean", ByteArray(4) + "com.apple.iTunes".toByteArray(Charsets.UTF_8))
+            val nm = box("name", ByteArray(4) + name.toByteArray(Charsets.UTF_8))
+            val dt = box("data", ByteBuffer.allocate(8).putInt(1).putInt(0).array() + v.toByteArray(Charsets.UTF_8))
+            items.write(box("----", mean + nm + dt))
+        }
+        freeform("ISRC", info.isrc)
+        freeform("BARCODE", info.barcode)
+        freeform("LABEL", info.label)
         text("©too", "OfflineTune")
         val hdlr = box("hdlr", ByteArray(8) + "mdirappl".toByteArray(L1) + ByteArray(9))
         val meta = box("meta", ByteArray(4) + hdlr + box("ilst", items.toByteArray()))
@@ -128,9 +151,10 @@ object Mp4Tags {
         val ilst = children(data, meta.bodyStart + 4, meta.end).firstOrNull { it.type == "ilst" } ?: return emptyMap()
         return children(data, ilst.bodyStart, ilst.end).associate { item ->
             val d = children(data, item.bodyStart, item.end).first { it.type == "data" }
+            val key = itemKey(data, item)
             val type = ByteBuffer.wrap(data).getInt(d.bodyStart)
             val payload = data.copyOfRange(d.bodyStart + 8, d.end)
-            item.type to when {
+            key to when {
                 type == 1 -> String(payload, Charsets.UTF_8)
                 item.type == "trkn" -> (((payload[2].toInt() and 0xFF) shl 8) or (payload[3].toInt() and 0xFF)).toString()
                 else -> ""

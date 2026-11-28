@@ -1,5 +1,6 @@
 package fr.offlinetune.ui.library
 
+import fr.offlinetune.ui.theme.rounded
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.widget.Toast
@@ -78,6 +79,12 @@ fun TrackInfoScreen(app: App, t: LibTrack, onClose: () -> Unit) {
     var lyrics by remember { mutableStateOf<String?>(null) }
     var lyricsChanged by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf<String?>(null) }
+    // ISRC, code-barres, label, copyright: read from the file; when they could not be read they are left untouched.
+    var extrasKnown by remember { mutableStateOf(false) }
+    var isrc by remember { mutableStateOf("") }
+    var barcode by remember { mutableStateOf("") }
+    var label by remember { mutableStateOf("") }
+    var copyright by remember { mutableStateOf("") }
 
     LaunchedEffect(t.uri) {
         lyrics = t.lrcUri?.let { app.library.readText(it) } ?: ""
@@ -96,6 +103,11 @@ fun TrackInfoScreen(app: App, t: LibTrack, onClose: () -> Unit) {
         }
     }
     val files = remember { TrackFiles(context.applicationContext, app.library) }
+    LaunchedEffect(t.uri) {
+        files.readExtras(t)?.let { e ->
+            isrc = e.isrc ?: ""; barcode = e.barcode ?: ""; label = e.label ?: ""; copyright = e.copyright ?: ""; extrasKnown = true
+        }
+    }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -105,8 +117,8 @@ fun TrackInfoScreen(app: App, t: LibTrack, onClose: () -> Unit) {
         if (busy != null) { LinearProgressIndicator(Modifier.fillMaxWidth()); Text(busy!!, color = Ink.Muted) }
         Spacer(Modifier.height(8.dp))
         Column(Modifier.align(Alignment.CenterHorizontally).clickable { pickCover.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) {
-            if (newCover != null) BytesImage(newCover, RoundedCornerShape(18.dp), Modifier.size(200.dp))
-            else CoverImage(Covers.key(t.coverUri, t.uri), RoundedCornerShape(18.dp), Modifier.size(200.dp), size = 600)
+            if (newCover != null) BytesImage(newCover, rounded(18.dp), Modifier.size(200.dp))
+            else CoverImage(Covers.key(t.coverUri, t.uri), rounded(18.dp), Modifier.size(200.dp), size = 600)
         }
         Text(
             if (t.hasArtwork == false && newCover == null) "Pas de pochette — touchez pour en choisir une" else "Touchez la pochette pour la remplacer",
@@ -116,7 +128,7 @@ fun TrackInfoScreen(app: App, t: LibTrack, onClose: () -> Unit) {
         Text("${app.library.stats.count(t.uri)} lecture(s)", style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
 
         @Composable fun field(label: String, v: String, number: Boolean = false, set: (String) -> Unit) = OutlinedTextField(
-            v, set, label = { Text(label) }, singleLine = true, shape = RoundedCornerShape(12.dp),
+            v, set, label = { Text(label) }, singleLine = true, shape = rounded(12.dp),
             keyboardOptions = if (number) KeyboardOptions(keyboardType = KeyboardType.Number) else KeyboardOptions.Default,
             modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
         )
@@ -129,6 +141,13 @@ fun TrackInfoScreen(app: App, t: LibTrack, onClose: () -> Unit) {
             Column(Modifier.weight(1f)) { field("N° de piste", track, true) { track = it } }
         }
         field("Genre", genre) { genre = it }
+        Text("Références", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 14.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.weight(1f)) { field("ISRC", isrc) { isrc = it.uppercase() } }
+            Column(Modifier.weight(1f)) { field("Code-barres (UPC/EAN)", barcode, true) { barcode = it } }
+        }
+        field("Label", label) { label = it }
+        field("Copyright", copyright) { copyright = it }
 
         Text("Paroles (.lrc)", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 14.dp))
         OutlinedTextField(
@@ -154,6 +173,9 @@ fun TrackInfoScreen(app: App, t: LibTrack, onClose: () -> Unit) {
                     val info = TrackInfo(
                         title.trim(), artist.trim(), album.ifBlank { null }, albumArtist.ifBlank { null },
                         year.toIntOrNull(), track.toIntOrNull(), genre.ifBlank { null },
+                        // Known → write what is shown ("" removes); unknown → only what the user typed, else keep.
+                        isrc = extra(extrasKnown, isrc), barcode = extra(extrasKnown, barcode),
+                        label = extra(extrasKnown, label), copyright = extra(extrasKnown, copyright),
                     )
                     val msg = try {
                         files.save(t, info, newCover, if (lyricsChanged) (lyrics ?: "").trim() else null) // "" = remove the lyrics
@@ -173,3 +195,5 @@ fun TrackInfoScreen(app: App, t: LibTrack, onClose: () -> Unit) {
     }
 }
 
+/** Value to write for an extra tag field: see TrackInfo (null = keep what the file has). */
+private fun extra(known: Boolean, v: String): String? = v.trim().let { if (known) it else it.ifEmpty { null } }

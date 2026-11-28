@@ -8,12 +8,16 @@ plugins {
 android {
     namespace = "fr.offlinetune"
     compileSdk = 35
+    ndkVersion = "27.1.12297006"
     defaultConfig {
         applicationId = "fr.offlinetune"
         minSdk = 26
         targetSdk = 35
         versionCode = 1
         versionName = "1.0"
+        // Phones only (ML Kit native libraries are large; x86 is for emulators).
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     signingConfigs {
         create("fixed") {
@@ -36,6 +40,8 @@ android {
         isCoreLibraryDesugaringEnabled = true
     }
     kotlinOptions { jvmTarget = "17" }
+    // WMA / APE / WavPack / DFF → WAV converter (minimal static FFmpeg from tools/ffmpeg).
+    externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.22.1" } }
     buildFeatures { compose = true; buildConfig = true }
     packaging {
         resources.excludes += setOf("META-INF/*.md", "META-INF/LICENSE*", "META-INF/NOTICE*", "META-INF/DEPENDENCIES", "META-INF/versions/9/OSGI-INF/MANIFEST.MF")
@@ -64,6 +70,13 @@ dependencies {
     implementation(libs.datastore.preferences)
     implementation(libs.palette)
     implementation(libs.documentfile)
+    implementation(libs.mlkit.translate)
+    implementation(libs.mlkit.langid)
+    implementation(libs.glance.appwidget)
+    // ALAC, AC3/E-AC-3, DTS, TrueHD when the phone has no decoder (prebuilt FFmpeg by Jellyfin, for Media3 1.5).
+    implementation(libs.media3.ffmpeg)
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
     testImplementation(platform(libs.junit.bom))
     testImplementation(libs.junit.jupiter)
     testRuntimeOnly(libs.junit.launcher)

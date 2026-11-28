@@ -88,10 +88,15 @@ class DownloadModel(
     private var forYouKey: List<String>? = null
     private var forYouJob: Job? = null
 
-    /** Suggestions from the library's most present artists (+ the user's Spotify playlists when logged in). */
-    fun loadForYou(tracks: List<LibTrack>, force: Boolean = false) {
-        val top = tracks.filter { it.artist != fr.offlinetune.library.LibraryScanner.UNKNOWN_ARTIST }
-            .groupingBy { Matcher.firstArtistOf(it.artist) }.eachCount().entries.sortedByDescending { it.value }.take(5).map { it.key }
+    /**
+     * Suggestions from the artists listened to the most ([plays]: uri → play count), completed with the library's most
+     * present artists while there are few plays (+ the user's Spotify playlists when logged in).
+     */
+    fun loadForYou(tracks: List<LibTrack>, plays: Map<String, Int> = emptyMap(), force: Boolean = false) {
+        val known = tracks.filter { it.artist != fr.offlinetune.library.LibraryScanner.UNKNOWN_ARTIST }
+        val byUri = known.associateBy { it.uri }
+        val played = plays.mapNotNull { (uri, n) -> byUri[uri]?.let { Matcher.firstArtistOf(it.artist) to n } }
+        val top = forYouArtists(played, known.map { Matcher.firstArtistOf(it.artist) })
         val loggedIn = keys.spotifyTokens != null
         val key = top + listOf(loggedIn.toString())
         if (!force && key == forYouKey && _forYou.value is ForYouState.Ready) return

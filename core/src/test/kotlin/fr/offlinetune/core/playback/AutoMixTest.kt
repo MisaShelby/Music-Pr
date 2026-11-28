@@ -50,4 +50,16 @@ class AutoMixTest {
         assertEquals(-3.0, e[2].toDouble(), 0.3)
         assertTrue(e[15] < -100)
     }
+
+    @Test fun `a fine envelope is merged into coarser windows by power, not by averaging decibels`() {
+        // 10 windows at -6 dB then 10 at -120 dB (silence) → 2 windows: -6 dB, and silence.
+        val fine = FloatArray(20) { if (it < 10) -6f else -120f }
+        val coarse = AutoMix.downsampleDb(fine, 10)
+        assertEquals(2, coarse.size)
+        assertEquals(-6f, coarse[0], 0.01f)
+        assertTrue(coarse[1] < -100)
+        // Half loud, half silent: 3 dB below the loud half.
+        val mixed = AutoMix.downsampleDb(FloatArray(10) { if (it < 5) 0f else -120f }, 10)
+        assertEquals(-3.01f, mixed[0], 0.05f)
+    }
 }

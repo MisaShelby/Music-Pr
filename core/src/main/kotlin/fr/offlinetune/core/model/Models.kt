@@ -15,6 +15,11 @@ data class TrackInfo(
     val durationSec: Int? = null,
     val coverUrl: String? = null,
     val isrc: String? = null,
+    /** UPC / EAN of the release. */
+    val barcode: String? = null,
+    /** Record label (publisher). */
+    val label: String? = null,
+    val copyright: String? = null,
 )
 
 enum class Container(val extension: String) { OGG_OPUS("opus"), MP3("mp3"), M4A("m4a") }

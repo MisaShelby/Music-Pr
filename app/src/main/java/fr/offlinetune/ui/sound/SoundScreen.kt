@@ -1,5 +1,6 @@
 package fr.offlinetune.ui.sound
 
+import fr.offlinetune.ui.theme.rounded
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -99,12 +100,12 @@ fun SoundScreen(padding: PaddingValues) {
 
     Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(horizontal = 12.dp)) {
         // Segmented top bar: Égaliseur · Tonalité · Effets
-        GlassSurface(Modifier.fillMaxWidth().padding(top = 12.dp), RoundedCornerShape(28.dp), strong = true) {
+        GlassSurface(Modifier.fillMaxWidth().padding(top = 12.dp), rounded(28.dp), strong = true) {
             Row(Modifier.fillMaxWidth().padding(6.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
                 listOf(Icons.Rounded.Equalizer to "Égaliseur", Icons.Rounded.Tune to "Tonalité", Icons.Rounded.GraphicEq to "Effets")
                     .forEachIndexed { i, (icon, label) ->
                         Row(
-                            Modifier.clip(RoundedCornerShape(22.dp)).background(if (page == i) Glass.FillStrong else Color.Transparent)
+                            Modifier.clip(rounded(22.dp)).background(if (page == i) Glass.FillStrong else Color.Transparent)
                                 .clickable { page = i }.padding(horizontal = 16.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -120,7 +121,7 @@ fun SoundScreen(padding: PaddingValues) {
             0 -> {
                 // Faders
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
-                    GlassSurface(Modifier.width(70.dp), RoundedCornerShape(26.dp)) {
+                    GlassSurface(Modifier.width(70.dp), rounded(26.dp)) {
                         Column(Modifier.padding(vertical = 12.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                             Fader(dsp.preampDb, enabled = dsp.enabled, color = Ink.Text) { v -> updateDsp { it.copy(preampDb = v) } }
                             Text("Préampli", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
@@ -195,6 +196,59 @@ fun SoundScreen(padding: PaddingValues) {
                 ToggleRow("Son activé", "Coupe tout le traitement de l'app d'un coup.", dsp.enabled) { v -> updateDsp { it.copy(enabled = v) } }
                 ToggleRow("Mono", "Mélange gauche et droite sur les deux côtés.", dsp.mono, dsp.enabled) { v -> updateDsp { it.copy(mono = v) } }
                 ToggleRow("Protection contre la saturation", "Limiteur doux quand le son dépasse −1 dB.", dsp.limiter, dsp.enabled) { v -> updateDsp { it.copy(limiter = v) } }
+
+                // --- Espace: 8D and spatial sound (exclusive) ---
+                val bitPerfect by fr.offlinetune.playback.BitPerfect.state.collectAsState()
+                val paused = when {
+                    bitPerfect is fr.offlinetune.playback.BitPerfectState.Active || bitPerfect is fr.offlinetune.playback.BitPerfectState.TrackNotAccepted -> "En pause : bit-perfect actif"
+                    !dsp.enabled -> "Son de l'appli désactivé"
+                    else -> null
+                }
+                SectionTitle("Espace", paused)
+                ToggleRow("Son 8D", "Le son tourne autour de votre tête (au casque)", dsp.eightD, paused == null) { v ->
+                    updateDsp { it.copy(eightD = v, spatial = if (v) "OFF" else it.spatial) }
+                }
+                if (dsp.eightD) {
+                    val period = dsp.eightDPeriodSec.coerceIn(4f, 20f)
+                    LabeledSlider("Vitesse de rotation", "${period.roundToInt()} s par tour", period, 4f..20f, 15, paused == null) { v ->
+                        updateDsp { it.copy(eightDPeriodSec = v.roundToInt().toFloat()) }
+                    }
+                    LabeledSlider("Intensité", "${(dsp.eightDDepth * 100).roundToInt()} %", dsp.eightDDepth.coerceIn(0f, 1f), 0f..1f, 19, paused == null) { v ->
+                        updateDsp { it.copy(eightDDepth = (v * 20).roundToInt() / 20f) }
+                    }
+                }
+                Text("Son spatial", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(start = 8.dp, top = 10.dp))
+                Text("Plus d'espace autour de la musique, sans mouvement.", style = MaterialTheme.typography.bodyMedium, color = Ink.Muted,
+                    modifier = Modifier.padding(start = 8.dp, bottom = 8.dp))
+                Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("OFF" to "Désactivé", "LIGHT" to "Léger", "MEDIUM" to "Moyen", "WIDE" to "Large").forEach { (key, label) ->
+                        val on = if (dsp.eightD) key == "OFF" else dsp.spatial == key
+                        Pill(label, on = on) { if (paused == null) updateDsp { it.copy(spatial = key, eightD = if (key != "OFF") false else it.eightD) } }
+                    }
+                }
+
+                // --- Volume: ReplayGain ---
+                SectionTitle("Volume", if (bitPerfect is fr.offlinetune.playback.BitPerfectState.Active || bitPerfect is fr.offlinetune.playback.BitPerfectState.TrackNotAccepted) "En pause : bit-perfect actif" else if (!dsp.enabled) "Son de l'appli désactivé" else null)
+                Text("Normalisation du volume", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(start = 8.dp))
+                Text("Tous les morceaux au même niveau (ReplayGain).", style = MaterialTheme.typography.bodyMedium, color = Ink.Muted,
+                    modifier = Modifier.padding(start = 8.dp, bottom = 8.dp))
+                Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("OFF" to "Désactivé", "TRACK" to "Morceau", "ALBUM" to "Album").forEach { (key, label) ->
+                        Pill(label, on = settings.replayGainMode == key) { update { it.copy(replayGainMode = key) } }
+                    }
+                }
+                if (settings.replayGainMode != "OFF") {
+                    LabeledSlider("Préampli", formatDb(settings.replayGainPreampDb) + " dB", settings.replayGainPreampDb, -6f..6f, 23, true) { v ->
+                        update { it.copy(replayGainPreampDb = (v * 2).roundToInt() / 2f) }
+                    }
+                    ToggleRow("Éviter la saturation", "Baisse le gain si le morceau saturerait", settings.replayGainNoClip) { v -> update { it.copy(replayGainNoClip = v) } }
+                    val tracks by app.library.tracks.collectAsState()
+                    val measuredVersion by app.library.loudnessVersion.collectAsState()
+                    val measured = remember(tracks, measuredVersion) { app.library.loudness.measuredCount(tracks.map { it.uri }) }
+                    Text("$measured / ${tracks.size} morceaux mesurés", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(start = 8.dp, top = 4.dp))
+                    if (measured < tracks.size) Text("La mesure continue quand le téléphone est en charge.", style = MaterialTheme.typography.bodyMedium,
+                        color = Ink.Muted, modifier = Modifier.padding(start = 8.dp))
+                }
                 TextButton(onClick = { resetting = true }, modifier = Modifier.padding(top = 8.dp)) { Text("Réinitialiser tous les réglages du son") }
             }
         }
@@ -221,11 +275,11 @@ fun SoundScreen(padding: PaddingValues) {
         AlertDialog(
             onDismissRequest = { resetting = false },
             title = { Text("Réinitialiser le son ?") },
-            text = { Text("Égaliseur, préampli, basses, aigus, balance, mono et limiteur reviennent aux valeurs d'origine. Vos préréglages enregistrés sont conservés.") },
+            text = { Text("Égaliseur, préampli, basses, aigus, balance, mono, limiteur, 8D, son spatial et préampli de normalisation reviennent aux valeurs d'origine. Vos préréglages enregistrés sont conservés.") },
             confirmButton = {
                 TextButton(onClick = {
                     resetting = false
-                    update { it.copy(dsp = DspSettings(), currentPresetName = "Plat") }
+                    update { it.copy(dsp = DspSettings(), currentPresetName = "Plat", replayGainPreampDb = 0f) }
                 }) { Text("Réinitialiser") }
             },
             dismissButton = { TextButton(onClick = { resetting = false }) { Text("Annuler") } },
@@ -279,7 +333,7 @@ private fun Fader(value: Float, enabled: Boolean, color: Color, height: Dp = 300
 /** Response preview: smooth curve through the band gains (plus shelves), centre line = 0 dB. */
 @Composable
 private fun CurvePreview(dsp: DspSettings, accent: Color) {
-    GlassSurface(Modifier.fillMaxWidth().height(86.dp), RoundedCornerShape(24.dp)) {
+    GlassSurface(Modifier.fillMaxWidth().height(86.dp), rounded(24.dp)) {
         Canvas(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)) {
             val mid = size.height / 2
             drawLine(Ink.Muted.copy(alpha = 0.4f), Offset(0f, mid), Offset(size.width, mid), 1.dp.toPx())
@@ -356,3 +410,17 @@ private fun ToggleRow(title: String, subtitle: String, checked: Boolean, enabled
     }
 }
 
+/** Section heading of the « Effets » page, with why it is paused when it is. */
+@Composable
+private fun SectionTitle(title: String, paused: String?) {
+    Text(title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(start = 8.dp, top = 24.dp))
+    if (paused != null) Text(paused, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 8.dp))
+}
+
+@Composable
+private fun LabeledSlider(label: String, value: String, v: Float, range: ClosedFloatingPointRange<Float>, steps: Int, enabled: Boolean, onChange: (Float) -> Unit) {
+    Column(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
+        Row { Text(label, Modifier.weight(1f)); Text(value, color = Ink.Muted) }
+        androidx.compose.material3.Slider(value = v, onValueChange = onChange, valueRange = range, steps = steps, enabled = enabled)
+    }
+}

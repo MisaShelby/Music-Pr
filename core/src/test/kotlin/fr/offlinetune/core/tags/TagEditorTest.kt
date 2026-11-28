@@ -112,4 +112,15 @@ class TagEditorTest {
         val f = File(tmp, "c.flac").apply { writeBytes(ByteArray(10)) }
         assertThrows<Unsupported> { TagEditor.write(f, TrackInfo("t", "a"), null, null) }
     }
+
+    @Test fun `isrc, barcode, label and copyright read back from opus files`() {
+        val f = File(tmp, "x.opus")
+        f.outputStream().use { OggOpusWriter.write(TestWebm.opusHead(), TestWebm.packets(20).asSequence(), VorbisComment(fields = listOf("TITLE" to "T")), it) }
+        TagEditor.write(f, fr.offlinetune.core.model.TrackInfo("T", "A", isrc = "FRZ1", barcode = "123", label = "L", copyright = "C"), null, null)
+        assertEquals(TagEditor.Extras("FRZ1", "123", "L", "C"), TagEditor.readExtras(f))
+    }
+
+    @Test fun `extras of an unknown format are null`() {
+        assertEquals(null, TagEditor.readExtras(File(tmp, "y.flac").apply { writeBytes(ByteArray(10)) }))
+    }
 }

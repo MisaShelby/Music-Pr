@@ -19,6 +19,8 @@ data class LibTrack(
     val pathSegments: List<String> = emptyList(),
     /** Cover file in the folder or picture in the file; null = not checked yet (cache from an older version). */
     val hasArtwork: Boolean? = null,
+    /** « Pochette animée »: cover.mp4 / cover.webm in the song's folder, played muted in a loop in the player. */
+    val videoCoverUri: String? = null,
 )
 
 /** A .m3u8 / .m3u file found in the music folder. [dirSegments] = its folder from the music root. */
@@ -73,6 +75,7 @@ class LibraryScanner(private val tags: (uri: String) -> TagData?) {
         val kids = try { dir.children() } catch (e: Exception) { return }
         val byName = kids.associateBy { it.name.lowercase() }
         val cover = COVER_NAMES.firstNotNullOfOrNull { byName[it] }?.uri
+        val video = VIDEO_COVER_NAMES.firstNotNullOfOrNull { byName[it] }?.uri
         for (k in kids) {
             if (k.name.startsWith(".")) continue
             if (k.isDir) { walk(k, previous, out, lists, segs + k.name, onProgress); continue }
@@ -83,11 +86,11 @@ class LibraryScanner(private val tags: (uri: String) -> TagData?) {
             val lrc = byName["${base.lowercase()}.lrc"]?.uri
             val prev = previous[k.uri]
             if (prev != null && prev.lastModified == k.lastModified && (prev.hasArtwork != null || cover != null)) {
-                out += prev.copy(lrcUri = lrc, coverUri = cover, pathSegments = segs + k.name, hasArtwork = cover != null || prev.hasArtwork == true)
+                out += prev.copy(lrcUri = lrc, coverUri = cover, videoCoverUri = video, pathSegments = segs + k.name, hasArtwork = cover != null || prev.hasArtwork == true)
                 onProgress?.invoke(out)
                 continue
             }
-            out += track(k, base, lrc, cover).copy(pathSegments = segs + k.name)
+            out += track(k, base, lrc, cover).copy(pathSegments = segs + k.name, videoCoverUri = video)
             onProgress?.invoke(out)
         }
     }
@@ -114,8 +117,9 @@ class LibraryScanner(private val tags: (uri: String) -> TagData?) {
     }
 
     companion object {
-        val AUDIO = setOf("opus", "ogg", "mp3", "m4a", "flac", "wav", "aac")
+        val AUDIO get() = Formats.SCANNED
         private val COVER_NAMES = listOf("cover.jpg", "cover.png", "cover.webp", "folder.jpg", "front.jpg")
+        private val VIDEO_COVER_NAMES = listOf("cover.mp4", "cover.webm")
         const val UNKNOWN_ARTIST = "Artiste inconnu"
     }
 }

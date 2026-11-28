@@ -29,6 +29,13 @@ object AutoMix {
         }
     }
 
+    /** Merges [factor] consecutive windows of a dB envelope into one, by mean power (one decode serves both resolutions). */
+    fun downsampleDb(fineDb: FloatArray, factor: Int): FloatArray = FloatArray(fineDb.size / factor) { w ->
+        var p = 0.0
+        for (i in w * factor until (w + 1) * factor) p += Math.pow(10.0, fineDb[i] / 10.0)
+        (10 * log10(p / factor + 1e-18)).toFloat()
+    }
+
     private fun reference(env: FloatArray): Float {
         val sorted = env.sorted()
         return sorted[(sorted.size * 0.9).toInt().coerceAtMost(sorted.lastIndex)] // loud body level (90th percentile)

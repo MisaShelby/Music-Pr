@@ -61,4 +61,27 @@ class PlaylistResolveTest {
         val p = PlaylistResolver.resolve(r.playlists.first { it.name == "old" }, "/storage/emulated/0/Music/A - B/A - B.opus\n", r.tracks)
         assertEquals("u:A - B.opus", p.items.single().track?.uri)
     }
+
+    @Test fun `an imported playlist finds songs by the end of their paths, wherever it came from`() {
+        val text = """#EXTM3U
+#EXTINF:200,Daft Punk - Around
+../../Music/Daft Punk/Discovery/Around.flac
+C:\Users\me\Music\Air\Moon Safari\La femme.mp3
+/storage/emulated/0/Music/Air/Moon Safari/La femme.mp3
+Unknown/Missing.mp3
+"""
+        fun t(uri: String, vararg path: String) = LibTrack(uri, "t", "a", null, null, null, null, null, null, null, 1, path.toList())
+        val lib = listOf(t("u1", "Air", "Moon Safari", "La femme.mp3"), t("u2", "Daft Punk", "Discovery", "Around.flac"))
+        val (found, missing) = PlaylistResolver.matchImported(text, lib)
+        assertEquals(listOf("u2", "u1", "u1"), found.map { it.uri })
+        assertEquals(1, missing)
+    }
+
+    @Test fun `import survives sloppy lines with a lone percent sign`() {
+        fun t(uri: String, vararg path: String) = LibTrack(uri, "t", "a", null, null, null, null, null, null, null, 1, path.toList())
+        val text = listOf("file:///sdcard/100% Hits/x.mp3", "Hits/My%20Song.mp3").joinToString("\n")
+        val (found, missing) = PlaylistResolver.matchImported(text, listOf(t("u", "Hits", "My Song.mp3")))
+        assertEquals(listOf("u"), found.map { it.uri })
+        assertEquals(1, missing)
+    }
 }

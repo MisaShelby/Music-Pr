@@ -30,10 +30,25 @@ data class AppSettings(
     /** « Sources perso »: manifests added from repository links (or bundled examples). */
     val customSources: List<CustomSourceEntry> = emptyList(),
     val pauseFade: Boolean = true,
+    /** Resume this app's last song when a Bluetooth speaker / headset / car connects. */
+    val resumeOnBluetooth: Boolean = false,
     /** « Écran de verrouillage »: the app's own lock screen (live spectrum) over the phone's one while music plays. */
     val lockScreenPlayer: Boolean = false,
+    /** « Apparence » of the whole app and of the lock screen. */
+    val look: Look = Look(),
+    val lockLook: LockLook = LockLook(),
     val autoLyrics: Boolean = true,
     val dsp: DspSettings = DspSettings(),
+    /** Volume normalisation: "OFF", "TRACK" or "ALBUM". */
+    val replayGainMode: String = "OFF",
+    val replayGainPreampDb: Float = 0f,
+    /** Lowers the gain when the song would clip. */
+    val replayGainNoClip: Boolean = true,
+    /** Sound sent as-is to a USB DAC (Android 14+); every effect is paused meanwhile. */
+    val bitPerfect: Boolean = false,
+    /** Home screen: sections in the user's order (see HomeSection), and the hidden ones. */
+    val homeSections: List<String> = fr.offlinetune.ui.home.HomeSection.entries.map { it.name },
+    val homeHidden: Set<String> = emptySet(),
     val userPresets: Map<String, List<Float>> = emptyMap(),
     val currentPresetName: String = "Plat",
     /** The user's own developer keys for the official Spotify / Tidal APIs (search and info only). */
@@ -65,7 +80,11 @@ private val Context.dataStore by preferencesDataStore("settings")
 data class CustomSourceEntry(val link: String, val manifest: String, val enabled: Boolean = true, val key: String? = null)
 
 @Serializable
-data class TabPref(val sort: fr.offlinetune.core.library.SortKey = fr.offlinetune.core.library.SortKey.ADDED, val desc: Boolean = true, val grid: Boolean = false)
+data class TabPref(
+    val sort: fr.offlinetune.core.library.SortKey = fr.offlinetune.core.library.SortKey.ADDED, val desc: Boolean = true, val grid: Boolean = false,
+    /** Albums: show the albums of a single song (« Singles »). */
+    val singles: Boolean = true,
+)
 
 class SettingsStore(private val context: Context) {
     /** Last known library tree (non-suspending access for helpers). */

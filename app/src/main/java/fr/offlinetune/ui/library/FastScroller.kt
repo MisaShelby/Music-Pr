@@ -1,9 +1,9 @@
 package fr.offlinetune.ui.library
 
+import fr.offlinetune.ui.theme.rounded
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -38,7 +38,7 @@ import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 /**
- * Handle on the right edge of a long list: drag it (or touch the edge) to jump anywhere at once; a bubble shows
+ * Handle on the right edge of a long list: drag it to jump anywhere at once; a bubble shows
  * the letter of the song reached. Dim while idle, bright while the list moves or the handle is held.
  */
 @Composable
@@ -66,6 +66,7 @@ fun FastScroller(
 
     val maxFirst = (total - visibleCount).coerceAtLeast(1)
     val fraction = dragFraction ?: (firstVisible.toFloat() / maxFirst).coerceIn(0f, 1f)
+    val currentFraction by androidx.compose.runtime.rememberUpdatedState(fraction)
     val density = LocalDensity.current
 
     BoxWithConstraints(modifier.fillMaxHeight().width(44.dp).padding(vertical = 8.dp)) {
@@ -74,23 +75,31 @@ fun FastScroller(
         fun fromY(y: Float): Float = ((y - thumbPx / 2) / (trackPx - thumbPx)).coerceIn(0f, 1f)
         fun jump(f: Float) { dragFraction = f; target = (f * maxFirst).roundToInt() }
 
+        val thumbY = (fraction * (trackPx - thumbPx)).roundToInt()
+        // Only the handle itself takes touches: a strip along the whole edge took the taps meant for the songs'
+        // 3-dot buttons (the list jumped instead of the menu opening).
         Box(
-            Modifier.matchParentSize()
-                .pointerInput(maxFirst) { detectTapGestures { o -> jump(fromY(o.y)); dragFraction = null } }
-                .pointerInput(maxFirst) {
+            Modifier.align(Alignment.TopEnd).offset { IntOffset(0, thumbY) }
+                .size(width = HANDLE_TOUCH_WIDTH, height = 52.dp)
+                .pointerInput(maxFirst, trackPx) {
+                    var grab = 0f
                     detectVerticalDragGestures(
-                        onDragStart = { o -> jump(fromY(o.y)) },
+                        onDragStart = { o -> grab = o.y; dragFraction = currentFraction },
                         onDragEnd = { dragFraction = null },
                         onDragCancel = { dragFraction = null },
-                    ) { change, _ -> change.consume(); jump(fromY(change.position.y)) }
+                    ) { change, _ ->
+                        change.consume()
+                        // The box moves with the handle: work in track coordinates.
+                        val y = (dragFraction ?: currentFraction) * (trackPx - thumbPx) + change.position.y - grab
+                        jump((y / (trackPx - thumbPx)).coerceIn(0f, 1f))
+                    }
                 },
         )
-        val thumbY = (fraction * (trackPx - thumbPx)).roundToInt()
         // The handle.
         Box(
             Modifier.align(Alignment.TopEnd).offset { IntOffset(0, thumbY) }.padding(end = 6.dp)
                 .graphicsLayer { this.alpha = alpha }
-                .size(width = 8.dp, height = 52.dp).clip(RoundedCornerShape(4.dp))
+                .size(width = 8.dp, height = 52.dp).clip(rounded(4.dp))
                 .background(if (dragFraction != null) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.75f)),
         )
         // Letter bubble while dragging.
@@ -108,6 +117,9 @@ fun FastScroller(
         }
     }
 }
+
+/** Touch width of the handle, from the screen edge. Rows keep their buttons clear of it (see TrackRow). */
+val HANDLE_TOUCH_WIDTH = 24.dp
 
 /** First letter shown in the bubble: « A »…« Z », « # » for digits and symbols. */
 fun scrollLetter(title: String): String {

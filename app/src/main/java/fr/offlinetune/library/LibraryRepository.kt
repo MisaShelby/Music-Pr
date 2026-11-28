@@ -71,6 +71,22 @@ class LibraryRepository(private val context: Context, private val settings: Sett
     // --- play statistics (Plus écoutés / Récents / tri par lectures) ---
     private val statsFile get() = File(context.filesDir, "playstats.json")
     val stats: PlayStats by lazy { runCatching { PlayStats.fromJson(statsFile.readText()) }.getOrDefault(PlayStats()) }
+    /** Favourite songs (uri → date added). */
+    private val favoritesStore by lazy { FavoritesStore(File(context.filesDir, "favorites.json")) }
+    private val _favorites = MutableStateFlow<Map<String, Long>>(emptyMap())
+    val favorites: StateFlow<Map<String, Long>> = _favorites.asStateFlow()
+    /** Reads the saved favourites (call once, off the main thread). */
+    fun loadFavorites() { _favorites.value = favoritesStore.all }
+    /** Adds or removes a favourite; returns whether it is one now. */
+    fun toggleFavorite(uri: String): Boolean = favoritesStore.toggle(uri).also { _favorites.value = favoritesStore.all }
+
+    /** Loudness measured by the app, for ReplayGain (see LoudnessStore). */
+    val loudness: LoudnessStore by lazy { LoudnessStore(File(context.filesDir, "loudness.json")) }
+    private val _loudnessVersion = MutableStateFlow(0)
+    /** Bumped when measurements were added (resolver refresh, « morceaux mesurés » count). */
+    val loudnessVersion: StateFlow<Int> = _loudnessVersion.asStateFlow()
+    fun onLoudnessMeasured() { loudness.save(); _loudnessVersion.value++ }
+
     private val _statsVersion = MutableStateFlow(0)
     val statsVersion: StateFlow<Int> = _statsVersion.asStateFlow()
 
@@ -88,6 +104,7 @@ class LibraryRepository(private val context: Context, private val settings: Sett
     private val repoScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Default)
     private var retryJob: kotlinx.coroutines.Job? = null
     private val cacheFile get() = File(context.filesDir, "library.json")
+    private val playlistCacheFile get() = File(context.filesDir, "playlists.json")
     private val mutex = Mutex()
     private val scanner = LibraryScanner(::readTags)
 
@@ -102,6 +119,9 @@ class LibraryRepository(private val context: Context, private val settings: Sett
             val cached = runCatching { LenientJson.decodeFromString<List<LibTrack>>(cacheFile.readText()) }.getOrNull()
             if (cached != null) _tracks.value = sorted(cached)
             cacheLoaded = true
+            // Playlists known from the last run: shown at once (home, car, Favoris export) without a folder scan.
+            val lists = runCatching { LenientJson.decodeFromString<List<PlaylistFile>>(playlistCacheFile.readText()) }.getOrNull()
+            if (lists != null && playlistFiles.isEmpty()) { playlistFiles = lists; repoScope.launch { reloadPlaylists() } }
         }
     }
     private val cacheMutex = Mutex()
@@ -250,6 +270,7 @@ class LibraryRepository(private val context: Context, private val settings: Sett
     private suspend fun reloadLocked() {
         val tracks = _tracks.value
         _playlists.value = playlistFiles.map { playlistRepo.read(it, tracks) }.sortedBy { it.name.lowercase() }
+        runCatching { playlistCacheFile.writeText(LenientJson.encodeToString(kotlinx.serialization.builtins.ListSerializer(PlaylistFile.serializer()), playlistFiles)) }
     }
 
     private suspend fun <T> edit(block: suspend () -> T): T = playlistLock.withLock { block().also { reloadLocked() } }
@@ -261,6 +282,17 @@ class LibraryRepository(private val context: Context, private val settings: Sett
     }
 
     suspend fun addToPlaylist(p: fr.offlinetune.playlist.Playlist, tracks: List<LibTrack>) = edit { playlistRepo.add(p.file, tracks) }
+
+    /**
+     * « Importer »: a .m3u/.m3u8 from anywhere becomes a playlist of the music folder, its lines matched to library
+     * songs. Returns (playlist or null when no folder, songs found, lines not found).
+     */
+    suspend fun importPlaylist(name: String, text: String): Triple<fr.offlinetune.playlist.Playlist?, Int, Int> {
+        val (found, missing) = fr.offlinetune.playlist.PlaylistResolver.matchImported(text, _tracks.value)
+        val p = createPlaylist(name) ?: return Triple(null, found.size, missing)
+        if (found.isNotEmpty()) addToPlaylist(p, found)
+        return Triple(_playlists.value.firstOrNull { it.file.uri == p.file.uri } ?: p, found.size, missing)
+    }
 
     suspend fun removeFromPlaylist(p: fr.offlinetune.playlist.Playlist, index: Int) = edit {
         p.items.getOrNull(index)?.let { playlistRepo.remove(p.file, index, it.entry.path) }
