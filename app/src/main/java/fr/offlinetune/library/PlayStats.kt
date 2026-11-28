@@ -15,6 +15,8 @@ class PlayStats(private val entries: MutableMap<String, PlayEntry> = mutableMapO
     }
 
     @Synchronized fun count(uri: String) = entries[uri]?.count ?: 0
+    /** uri → play count, for every song played at least once. */
+    @Synchronized fun playCounts(): Map<String, Int> = entries.filterValues { it.count > 0 }.mapValues { it.value.count }
     @Synchronized fun lastPlayed(uri: String) = entries[uri]?.lastPlayed ?: 0
     @Synchronized fun mostPlayed(n: Int) = entries.entries.filter { it.value.count > 0 }
         .sortedWith(compareByDescending<Map.Entry<String, PlayEntry>> { it.value.count }.thenByDescending { it.value.lastPlayed }).take(n).map { it.key }

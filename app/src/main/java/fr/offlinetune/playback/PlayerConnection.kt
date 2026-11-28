@@ -136,13 +136,18 @@ class PlayerConnection(private val context: Context) {
         )
     }
 
-    fun playList(tracks: List<PlayableTrack>, startIndex: Int) = withController { c ->
+    fun playList(all: List<PlayableTrack>, startIndexInAll: Int) = withController { c ->
+        // Formats not playable yet (WMA, APE, WavPack) never reach the player; the start follows the kept songs.
+        val start = all.getOrNull(startIndexInAll)
+        val tracks = all.filter { !fr.offlinetune.library.Formats.blocked(it.uri) }
+        if (tracks.isEmpty()) return@withController
+        val startIndex = tracks.indexOf(start).coerceAtLeast(0)
         val items = tracks.map { it.toMediaItem() }
         c.shuffleModeEnabled = false
         if (shuffled && items.size > 1) {
             original = items
             val first = items[startIndex.coerceIn(0, items.lastIndex)]
-            c.setMediaItems(listOf(first) + (items - first).shuffled(), 0, 0)
+            c.setMediaItems(listOf(first) + smartShuffled(items - first), 0, 0)
         } else {
             original = null
             c.setMediaItems(items, startIndex, 0)
@@ -154,7 +159,8 @@ class PlayerConnection(private val context: Context) {
     fun addToQueue(track: PlayableTrack) = withController { it.addMediaItem(track.toMediaItem()) }
 
     /** « Lire après »: right after the current track. Starts playback when nothing is queued. */
-    fun playNext(tracks: List<PlayableTrack>) = withController { c ->
+    fun playNext(all: List<PlayableTrack>) = withController { c ->
+        val tracks = all.filter { !fr.offlinetune.library.Formats.blocked(it.uri) }
         if (tracks.isEmpty()) return@withController
         if (c.mediaItemCount == 0) { playList(tracks, 0); return@withController }
         // In shuffle mode new items land at a random place of the shuffle order: turn shuffle off so
@@ -164,7 +170,8 @@ class PlayerConnection(private val context: Context) {
     }
 
     /** « Ajouter à la fin » de la file d'attente. */
-    fun addToEnd(tracks: List<PlayableTrack>) = withController { c ->
+    fun addToEnd(all: List<PlayableTrack>) = withController { c ->
+        val tracks = all.filter { !fr.offlinetune.library.Formats.blocked(it.uri) }
         if (tracks.isEmpty()) return@withController
         if (c.mediaItemCount == 0) { playList(tracks, 0); return@withController }
         c.addMediaItems(tracks.map { it.toMediaItem() })
@@ -193,6 +200,26 @@ class PlayerConnection(private val context: Context) {
     fun seekTo(ms: Long) = withController { it.seekTo(ms); refresh() }
     fun skipTo(index: Int) = withController { it.seekTo(index, 0); it.play() }
     fun removeAt(index: Int) = withController { it.removeMediaItem(index) }
+
+    /**
+     * Tap on a song already heard in this queue: it plays now, then the queue goes on with the song that came after
+     * the current one (as in Apple Music) — not with what followed it in the history. The song moves to just
+     * before the upcoming part; the interrupted current song joins the history.
+     */
+    fun playFromHistory(index: Int) = withController { c ->
+        val cur = c.currentMediaItemIndex
+        if (index !in 0 until cur) { c.seekTo(index, 0); c.play(); return@withController }
+        c.moveMediaItem(index, cur)
+        c.seekTo(cur, 0)
+        c.play()
+        refresh()
+    }
+
+    /** Drag and drop in the queue. */
+    fun moveQueueItem(from: Int, to: Int) = withController { c ->
+        if (from != to && from in 0 until c.mediaItemCount && to in 0 until c.mediaItemCount) c.moveMediaItem(from, to)
+        refresh()
+    }
     fun toggleShuffle() = withController { c ->
         c.shuffleModeEnabled = false
         val cur = c.currentMediaItemIndex
@@ -202,7 +229,7 @@ class PlayerConnection(private val context: Context) {
             if (cur < 0 || items.size < 2) { refresh(); return@withController }
             original = items
             // Keep the current track playing untouched; replace what is around it.
-            val rest = items.filterIndexed { i, _ -> i != cur }.shuffled()
+            val rest = smartShuffled(items.filterIndexed { i, _ -> i != cur })
             if (cur + 1 < items.size) c.removeMediaItems(cur + 1, items.size)
             if (cur > 0) c.removeMediaItems(0, cur)
             c.addMediaItems(1, rest)
@@ -233,6 +260,12 @@ class PlayerConnection(private val context: Context) {
             else -> Player.REPEAT_MODE_OFF
         }
     }
+
+    /** « Aléatoire »: never-played songs first, then the least heard (see SmartShuffle). */
+    private fun smartShuffled(items: List<MediaItem>): List<MediaItem> = fr.offlinetune.library.SmartShuffle.order(
+        items, { it.mediaId }, { it.mediaMetadata.artist?.toString() ?: "" },
+        (context.applicationContext as fr.offlinetune.App).library.stats, System.currentTimeMillis(),
+    )
 
     private fun PlayableTrack.toMediaItem() = MediaItem.Builder()
         .setUri(uri)

@@ -32,4 +32,18 @@ class FadesTest {
         assertEquals(false, Fades.shouldStartCrossfade(durationMs = 10_000, positionMs = 9_000, crossfadeMs = 6000))
         assertEquals(false, Fades.shouldStartCrossfade(durationMs = -1, positionMs = 9_000, crossfadeMs = 6000))
     }
+
+    @Test fun `fade clock waits until the incoming song is really heard`() {
+        // Started at 1000 but not audible yet: the fade has not begun, the incoming gain stays at 0.
+        assertEquals(0f, Fades.fadeProgress(nowMs = 1500, audibleSinceMs = null, durationMs = 4000))
+        assertEquals(0.25f, Fades.fadeProgress(nowMs = 2500, audibleSinceMs = 1500, durationMs = 4000), 1e-6f)
+        assertEquals(1f, Fades.fadeProgress(nowMs = 9000, audibleSinceMs = 1500, durationMs = 4000))
+    }
+
+    @Test fun `mix automatique falls back to the plain crossfade when its plan is missing or missed`() {
+        assertEquals(true, Fades.autoMixPlanUnusable(planStartMs = null, planFadeMs = null, positionMs = 200_000))
+        assertEquals(false, Fades.autoMixPlanUnusable(planStartMs = 210_000, planFadeMs = 8000, positionMs = 200_000))
+        assertEquals(false, Fades.autoMixPlanUnusable(planStartMs = 210_000, planFadeMs = 8000, positionMs = 212_000))
+        assertEquals(true, Fades.autoMixPlanUnusable(planStartMs = 189_300, planFadeMs = 12_000, positionMs = 220_823))
+    }
 }

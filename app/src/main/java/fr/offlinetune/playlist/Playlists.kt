@@ -37,6 +37,25 @@ object PlaylistResolver {
         return Playlist(file, items)
     }
 
+    /**
+     * Songs of a playlist imported from elsewhere (other phone, PC, other player): each line is matched by the longest
+     * ending of its path that is a library path (absolute, relative, or Windows paths). Returns the songs found and how
+     * many lines matched nothing.
+     */
+    fun matchImported(text: String, tracks: List<LibTrack>): Pair<List<LibTrack>, Int> {
+        val byPath = tracks.filter { it.pathSegments.isNotEmpty() }.associateBy { it.pathSegments.joinToString("/").lowercase() }
+        var missing = 0
+        val found = M3u8.parse(text).mapNotNull { e ->
+            // A sloppy line (« 100% Hits » in a file:// URL) must not stop the import.
+            val abs = runCatching { M3u8.absoluteSegments(e.path) }.getOrNull()
+            val segs = (abs ?: fr.offlinetune.library.Formats.decode(e.path).replace('\\', '/').split('/'))
+                .filter { it.isNotEmpty() && it != "." && it != ".." }
+                .let { s -> if (abs == null && e.path.startsWith("file:", true)) s.drop(1) else s }
+            segs.indices.firstNotNullOfOrNull { i -> byPath[segs.drop(i).joinToString("/").lowercase()] }.also { if (it == null) missing++ }
+        }
+        return found to missing
+    }
+
     /** Null when the track's path is unknown (cache from v1 before the first scan): never write a bogus line. */
     fun entryFor(file: PlaylistFile, t: LibTrack): M3uEntry? =
         if (t.pathSegments.isEmpty()) null

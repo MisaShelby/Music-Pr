@@ -10,6 +10,8 @@ import kotlinx.serialization.Serializable
 data class Look(
     /** Colour of buttons, highlights, sliders: taken from the playing song's cover, or fixed ([accent]). */
     val accentFromCover: Boolean = true,
+    /** « Pochettes animées »: cover.mp4 of the album folder plays in the player instead of the still cover. */
+    val animatedCovers: Boolean = true,
     val accent: Long = 0xFFE8B04B,
     /** Background and card colours: see [Palettes]. */
     val palette: String = "NUIT",

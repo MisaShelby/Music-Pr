@@ -25,4 +25,18 @@ object Fades {
         if (durationMs < 2 * crossfadeMs) return false
         return durationMs - positionMs in 1..crossfadeMs
     }
+
+    /**
+     * Progress (0..1) of a crossfade lasting [durationMs]. The clock only starts once the incoming song is really
+     * heard ([audibleSinceMs]): an audio output takes a moment to start, and raising the volume of a song that is not
+     * playing yet makes it burst in.
+     */
+    fun fadeProgress(nowMs: Long, audibleSinceMs: Long?, durationMs: Long): Float {
+        if (audibleSinceMs == null || durationMs <= 0) return 0f
+        return ((nowMs - audibleSinceMs).toFloat() / durationMs).coerceIn(0f, 1f)
+    }
+
+    /** « Mix automatique » cannot use its plan: not computed yet, or its transition is already over. */
+    fun autoMixPlanUnusable(planStartMs: Long?, planFadeMs: Long?, positionMs: Long): Boolean =
+        planStartMs == null || planFadeMs == null || positionMs >= planStartMs + planFadeMs
 }

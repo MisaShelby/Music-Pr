@@ -102,7 +102,7 @@ fun DownloadScreen(padding: PaddingValues, sharedText: String?, onSharedConsumed
     BackHandler(enabled = phase is DlPhase.Editing || phase is DlPhase.Sources || phase is DlPhase.Federated || phase is DlPhase.Error || phase is DlPhase.SongList) { model.back() }
     val tracks by app.library.tracks.collectAsState()
     val forYou by model.forYou.collectAsState()
-    LaunchedEffect(tracks.size) { if (tracks.isNotEmpty()) model.loadForYou(tracks) }
+    LaunchedEffect(tracks.size) { if (tracks.isNotEmpty()) model.loadForYou(tracks, app.library.stats.playCounts()) }
 
     // Listening without downloading ends when leaving the Télécharger page.
     androidx.compose.runtime.DisposableEffect(Unit) { onDispose { app.preview.stop() } }

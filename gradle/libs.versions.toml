@@ -16,6 +16,10 @@ documentfile = "1.0.1"
 coreKtx = "1.15.0"
 desugar = "2.1.3"
 navigation = "2.8.5"
+mlkitTranslate = "17.0.3"
+mlkitLangId = "17.0.6"
+glance = "1.1.1"
+jellyfinFfmpeg = "1.5.0+1"
 
 [libraries]
 coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
@@ -44,6 +48,10 @@ datastore-preferences = { module = "androidx.datastore:datastore-preferences", v
 palette = { module = "androidx.palette:palette-ktx", version.ref = "palette" }
 documentfile = { module = "androidx.documentfile:documentfile", version.ref = "documentfile" }
 core-ktx = { module = "androidx.core:core-ktx", version.ref = "coreKtx" }
+mlkit-translate = { module = "com.google.mlkit:translate", version.ref = "mlkitTranslate" }
+mlkit-langid = { module = "com.google.mlkit:language-id", version.ref = "mlkitLangId" }
+glance-appwidget = { module = "androidx.glance:glance-appwidget", version.ref = "glance" }
+media3-ffmpeg = { module = "org.jellyfin.media3:media3-ffmpeg-decoder", version.ref = "jellyfinFfmpeg" }
 desugar = { module = "com.android.tools:desugar_jdk_libs_nio", version.ref = "desugar" }
 
 [plugins]

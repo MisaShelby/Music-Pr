@@ -71,8 +71,9 @@ class MainActivity : ComponentActivity() {
                     withContext(Dispatchers.IO) {
                         val bmp = Covers.load(this@MainActivity, key, 256) ?: return@withContext null
                         val p = Palette.from(bmp).generate()
-                        val swatch = p.vibrantSwatch ?: p.lightVibrantSwatch ?: p.mutedSwatch
-                        swatch?.rgb?.let { Color(it) }
+                        // The colour covering the most surface (if colourful enough), else the most vivid one.
+                        val wide = fr.offlinetune.ui.pickAccent(p.swatches.map { fr.offlinetune.ui.Swatch(it.rgb, it.population) })
+                        (wide ?: (p.vibrantSwatch ?: p.lightVibrantSwatch ?: p.mutedSwatch)?.rgb)?.let { Color(it) }
                     }
                 } ?: Ink.Brass
             }

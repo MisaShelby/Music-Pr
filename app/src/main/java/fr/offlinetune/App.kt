@@ -16,6 +16,8 @@ class App : Application() {
     val library by lazy { LibraryRepository(this, settings) }
     val downloads by lazy { DownloadQueue(this, settings, library) }
     val downloadModel by lazy { DownloadModel(settings, downloads, spotifyAccount) }
+    /** Home screen → library: open this tab (and search text). Consumed by the library screen. */
+    val libraryRequest = kotlinx.coroutines.flow.MutableStateFlow<LibraryRequest?>(null)
 
     /** Latest settings, readable without suspending (kept up to date from DataStore). */
     @Volatile var latest: fr.offlinetune.settings.AppSettings = fr.offlinetune.settings.AppSettings()
@@ -52,5 +54,16 @@ class App : Application() {
         }
         // The songs known from the last run are ready before the library screen shows up.
         library.preloadAsync()
+        appScope.launch { library.loadFavorites() }
+        // ReplayGain on: measure the unmeasured songs at the next charge (also with the app closed). Off: nothing planned.
+        appScope.launch {
+            kotlinx.coroutines.flow.combine(settings.flow, library.tracks) { s, t -> s.replayGainMode to t }.collect { (mode, tracks) ->
+                if (mode == "OFF") fr.offlinetune.library.LoudnessJob.cancel(this@App)
+                else if (tracks.any { library.loudness.get(it.uri) == null }) fr.offlinetune.library.LoudnessJob.schedule(this@App)
+            }
+        }
     }
 }
+
+/** Home screen asking the library to show a tab ([tab] = LibTab name), optionally with a search. */
+data class LibraryRequest(val tab: String, val query: String? = null, val playlistUri: String? = null)

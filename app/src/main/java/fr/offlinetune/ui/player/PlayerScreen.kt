@@ -1,5 +1,16 @@
 package fr.offlinetune.ui.player
 
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Favorite
+import kotlin.math.roundToInt
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.material.icons.rounded.SurroundSound
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.alpha
+import androidx.compose.material.icons.rounded.DragHandle
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.gestures.detectDragGestures
 import fr.offlinetune.ui.theme.rounded
 import android.content.Context
 import androidx.compose.ui.graphics.graphicsLayer
@@ -127,10 +138,34 @@ fun PlayerScreen(
     var lyricsFull by rememberSaveable { mutableStateOf(false) }
     var showQueue by remember { mutableStateOf(false) }
     var addToList by remember { mutableStateOf(false) }
+    // Son 8D: on/off from the bar, speed and intensity in a small sheet (long press).
+    val appSettings by app.settings.flow.collectAsState(initial = fr.offlinetune.settings.AppSettings())
+    val bitPerfect by fr.offlinetune.playback.BitPerfect.state.collectAsState()
+    var eightDSheet by remember { mutableStateOf(false) }
+    // Favourite and Infos page of the playing song.
+    val favorites by app.library.favorites.collectAsState()
+    val tracksNow by app.library.tracks.collectAsState()
+    var infoFor by remember { mutableStateOf<fr.offlinetune.library.LibTrack?>(null) }
+    val settingsScope = androidx.compose.runtime.rememberCoroutineScope()
+    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val eightDBlocked = when {
+        bitPerfect is fr.offlinetune.playback.BitPerfectState.Active || bitPerfect is fr.offlinetune.playback.BitPerfectState.TrackNotAccepted -> "En pause : bit-perfect actif"
+        !appSettings.dsp.enabled -> "Son de l'appli désactivé"
+        else -> null
+    }
+    fun updateDsp(change: (fr.offlinetune.core.dsp.DspSettings) -> fr.offlinetune.core.dsp.DspSettings) =
+        settingsScope.launch { app.settings.update { it.copy(dsp = change(it.dsp)) } }
     var lrc by remember(lrcUri) { mutableStateOf<String?>(null) }
     LaunchedEffect(lrcUri) { lrc = lrcUri?.let { app.library.readText(it) } }
-    val quality by produceState<String?>(null, state.mediaId) {
-        value = state.mediaId?.let { id -> withContext(Dispatchers.IO) { qualityLabel(context, id) } }
+    // Format and depth (or frequency) pills; a tap opens the song's Infos page.
+    val badges by produceState<Pair<String?, String?>>(null to null, state.mediaId) {
+        val id = state.mediaId
+        value = if (id == null) null to null else {
+            val info = withContext(Dispatchers.IO) { audioInfo(context, id) }
+            // Without platform info (AIFF, DSF…) the file's extension still names the format.
+            info?.let { AudioBadges.of(it.mime, it.sampleRate, it.bits, fr.offlinetune.library.Formats.ext(id)) }
+                ?: (fr.offlinetune.library.Formats.label(id).ifEmpty { null } to null)
+        }
     }
     val tracks by app.library.tracks.collectAsState()
     val current = tracks.firstOrNull { it.uri == state.mediaId }
@@ -170,7 +205,7 @@ fun PlayerScreen(
             awaitPointerEventScope {
                 while (true) {
                     val e = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
-                    if (e.changes.any { it.pressed }) touches++
+                    if (e.changes.any { it.pressed }) { touches++; unlockFull = false }
                 }
             }
         },
@@ -229,6 +264,11 @@ fun PlayerScreen(
                         }
                         Box(Modifier.fillMaxSize().aspectRatio(1f, matchHeightConstraintsFirst = true).padding(if (viz == VizMode.TRANSPARENT) 14.dp else 0.dp).shadow(12.dp, shape).clip(shape)) {
                             CoverImage(coverKey, shape, Modifier.fillMaxSize(), size = 1024)
+                            val videoCover = tracksNow.firstOrNull { it.uri == state.mediaId }?.videoCoverUri
+                            if (videoCover != null && appSettings.look.animatedCovers) {
+                                // key(): another album's video gets a new player AND a new surface for it.
+                                androidx.compose.runtime.key(videoCover) { AnimatedCover(videoCover, state.isPlaying, Modifier.fillMaxSize()) }
+                            }
                             if (front > 0f) {
                                 Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f * front)))
                                 SpectrumCanvas(spectrum, spStyle, Modifier.fillMaxSize().padding(6.dp), palette, 0.95f * front)
@@ -246,7 +286,38 @@ fun PlayerScreen(
                 }
 
                 if (!showLyrics) {
-                    Text(state.title, style = MaterialTheme.typography.headlineSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(state.title, style = MaterialTheme.typography.headlineSmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false))
+                        // Reminder that the song is heard in 8D.
+                        val on by androidx.compose.animation.core.animateFloatAsState(
+                            if (appSettings.dsp.eightD && eightDBlocked == null) 1f else 0f,
+                            androidx.compose.animation.core.spring(dampingRatio = 1f, stiffness = 500f), label = "8d",
+                        )
+                        if (on > 0.01f) Text(
+                            "8D", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(start = 8.dp).graphicsLayer { alpha = on; scaleX = 0.8f + 0.2f * on; scaleY = scaleX }
+                                .clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                        )
+                        Spacer(Modifier.weight(1f))
+                        val fav = state.mediaId != null && state.mediaId in favorites
+                        // A small pop when it becomes a favourite (a touch applied force: a little bounce is right here).
+                        val pop = remember { androidx.compose.animation.core.Animatable(1f) }
+                        LaunchedEffect(fav) {
+                            if (fav) { pop.snapTo(0.7f); pop.animateTo(1f, androidx.compose.animation.core.spring(dampingRatio = 0.5f, stiffness = 600f)) }
+                        }
+                        IconButton(onClick = {
+                            state.mediaId?.let { app.library.toggleFavorite(it) }
+                            haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                        }, enabled = state.mediaId != null) {
+                            Icon(
+                                if (fav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, if (fav) "Retirer des favoris" else "Ajouter aux favoris",
+                                tint = if (fav) MaterialTheme.colorScheme.primary else Ink.Muted,
+                                modifier = Modifier.graphicsLayer { scaleX = pop.value; scaleY = pop.value },
+                            )
+                        }
+                    }
                     Text(
                         listOf(state.artist, state.album).filter { it.isNotBlank() }.joinToString(" — "),
                         style = MaterialTheme.typography.bodyLarge, color = Ink.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -281,9 +352,14 @@ fun PlayerScreen(
                         Toast.makeText(context, if (state.shuffle) "Ordre de la liste rétabli" else "File mélangée : voir « File » pour la suite", Toast.LENGTH_SHORT).show()
                     }
                     Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-                        quality?.let { q ->
-                            GlassSurface(shape = RoundedCornerShape(50)) {
-                                Text(q, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOfNotNull(badges.first, badges.second, if (AudioBadges.lossless(badges.first)) "Sans perte" else null).forEach { b ->
+                                GlassSurface(shape = RoundedCornerShape(50), modifier = Modifier.clip(RoundedCornerShape(50)).clickable {
+                                    infoFor = tracksNow.firstOrNull { it.uri == state.mediaId }
+                                }) {
+                                    Text(b, style = MaterialTheme.typography.labelMedium, fontWeight = if (b == "Dolby") FontWeight.Black else FontWeight.Medium,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp))
+                                }
                             }
                         }
                     }
@@ -325,6 +401,13 @@ fun PlayerScreen(
                     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
                         BarButton(Icons.Rounded.Lyrics, "Paroles", active = showLyrics) { showLyrics = !showLyrics }
                         BarButton(Icons.AutoMirrored.Rounded.QueueMusic, "File") { showQueue = true }
+                        BarButton(
+                            Icons.Rounded.SurroundSound, "8D", active = appSettings.dsp.eightD && eightDBlocked == null, enabled = eightDBlocked == null,
+                            onLongClick = { eightDSheet = true },
+                        ) {
+                            haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                            updateDsp { d -> d.copy(eightD = !d.eightD, spatial = if (!d.eightD) "OFF" else d.spatial) }
+                        }
                         BarButton(Icons.Rounded.Equalizer, "Son", onClick = onOpenSound)
                         BarButton(Icons.AutoMirrored.Rounded.PlaylistAdd, "Playlist", enabled = current != null) { addToList = true }
                     }
@@ -336,13 +419,23 @@ fun PlayerScreen(
             (immersive && viz == VizMode.FULL) || unlockFull, enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(600)),
             exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(250)),
         ) {
-            // Touching anywhere brings the player back (any touch restarts the 3 s timer above).
-            Box(Modifier.fillMaxSize().background(Color.Black).clickable { immersive = false; unlockFull = false }) {
+            // Touching anywhere brings the player back (any touch restarts the 3 s timer above). The layer takes no
+            // touch itself: the first touch also reaches the button under the finger instead of being swallowed.
+            Box(Modifier.fillMaxSize().background(Color.Black)) {
                 SpectrumCanvas(spectrum, spStyle, Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 120.dp), palette)
             }
         }
     }
 
+    infoFor?.let { t ->
+        BackHandler { infoFor = null }
+        Box(Modifier.fillMaxSize().background(Ink.Surface)) { fr.offlinetune.ui.library.TrackInfoScreen(app, t) { infoFor = null } }
+    }
+    if (eightDSheet) {
+        ModalBottomSheet(onDismissRequest = { eightDSheet = false }, containerColor = Ink.Surface) {
+            EightDSheet(appSettings.dsp, eightDBlocked) { change -> updateDsp(change) }
+        }
+    }
     if (showQueue) {
         ModalBottomSheet(onDismissRequest = { showQueue = false }, containerColor = Ink.Surface) {
             QueueSheet(app, state, tracks)
@@ -392,12 +485,95 @@ private fun SpectrumPill(style: SpectrumStyle, random: Boolean, onPick: (String)
     }
 }
 
-/** Queue in play order (shuffled order when « Aléatoire » is on): the current track, then what comes next. */
+/**
+ * Queue as in Apple Music: the songs already heard in this queue (dimmed, above), the current song as the landmark,
+ * then what comes next. Tapping a heard song plays it again and the queue then goes on after the landmark; the ≡
+ * handle reorders what comes next. Opens on the landmark.
+ */
 @Composable
 private fun QueueSheet(app: App, state: PlayerUiState, tracks: List<fr.offlinetune.library.LibTrack>) {
     val byUri = remember(tracks) { tracks.associateBy { it.uri } }
-    val upcoming = state.queue.withIndex().drop((state.index + 1).coerceAtLeast(0))
-    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val cur = state.index.coerceAtLeast(0)
+    val history = if (state.index > 0) state.queue.withIndex().take(state.index) else emptyList()
+    val upcoming = state.queue.withIndex().drop(cur + 1)
+    val historyRows = if (history.isEmpty()) 0 else history.size + 1 // + its title
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState(initialFirstVisibleItemIndex = historyRows)
+
+    // While a song is dragged, the upcoming part is a local copy (the player state is refreshed 4 times a second).
+    var local by remember { mutableStateOf<List<IndexedValue<fr.offlinetune.playback.QueueEntry>>?>(null) }
+    val shown = local ?: upcoming
+    val keys = queueKeys(shown)
+    var dragKey by remember { mutableStateOf<String?>(null) }
+    var liftedKey by remember { mutableStateOf<String?>(null) } // dragged, or springing home after release
+    var dragY by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    var dragCur by remember { mutableStateOf(-1) }
+    val latestUpcoming by androidx.compose.runtime.rememberUpdatedState(upcoming)
+    val latestCur by androidx.compose.runtime.rememberUpdatedState(cur)
+    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+
+    /** The dragged row's centre passed a neighbour's centre: they swap; the offset keeps the row under the finger. */
+    fun trySwap() {
+        val k = dragKey ?: return
+        val l = local ?: return
+        val ks = queueKeys(l)
+        val p = ks.indexOf(k).takeIf { it >= 0 } ?: return
+        val info = listState.layoutInfo.visibleItemsInfo
+        val me = info.firstOrNull { it.key == k } ?: return
+        val centre = me.offset + me.size / 2f + dragY
+        val n = when {
+            dragY > 0 && p < l.lastIndex -> p + 1
+            dragY < 0 && p > 0 -> p - 1
+            else -> return
+        }
+        val other = info.firstOrNull { it.key == ks[n] } ?: return
+        val otherCentre = other.offset + other.size / 2f
+        if (if (n > p) centre > otherCentre else centre < otherCentre) {
+            local = l.toMutableList().also { java.util.Collections.swap(it, p, n) }
+            dragY += if (n > p) -other.size.toFloat() else other.size.toFloat()
+            haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+        }
+    }
+
+    fun finish(velocity: Float) {
+        val k = dragKey ?: return
+        dragKey = null
+        val l = local
+        val p = l?.let { queueKeys(it).indexOf(k) } ?: -1
+        // The song changed during the drag: indices are stale, nothing is moved.
+        if (l != null && p >= 0 && dragCur == latestCur) app.player.moveQueueItem(l[p].index, latestCur + 1 + p)
+        scope.launch {
+            // Lands from where it was let go, at the finger's speed, without bounce (a reposition, not a throw).
+            androidx.compose.animation.core.animate(
+                dragY, 0f, velocity, androidx.compose.animation.core.spring(dampingRatio = 1f, stiffness = 420f),
+            ) { v, _ -> dragY = v }
+            if (dragKey == null) { liftedKey = null; local = null }
+        }
+    }
+
+    // Auto-scroll while a song is held near the top or bottom of the list.
+    val edge = with(androidx.compose.ui.platform.LocalDensity.current) { 64.dp.toPx() }
+    LaunchedEffect(dragKey) {
+        while (dragKey != null) {
+            val li = listState.layoutInfo
+            val me = li.visibleItemsInfo.firstOrNull { it.key == dragKey }
+            if (me != null) {
+                val top = me.offset + dragY
+                val speed = when {
+                    top + me.size > li.viewportEndOffset - edge -> 14f
+                    top < li.viewportStartOffset + edge -> -14f
+                    else -> 0f
+                }
+                if (speed != 0f) {
+                    val used = listState.scrollBy(speed)
+                    dragY += used
+                    trySwap()
+                }
+            }
+            androidx.compose.runtime.withFrameNanos { }
+        }
+    }
+
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -414,38 +590,98 @@ private fun QueueSheet(app: App, state: PlayerUiState, tracks: List<fr.offlinetu
         }
         Spacer(Modifier.height(8.dp))
         LazyColumn(Modifier.fillMaxWidth().height(520.dp), state = listState) {
+            if (history.isNotEmpty()) {
+                item(key = "history-title") {
+                    Text("Déjà écoutés", style = MaterialTheme.typography.labelLarge, color = Ink.Muted.copy(alpha = 0.7f),
+                        modifier = Modifier.padding(start = 20.dp, top = 4.dp, bottom = 6.dp))
+                }
+                items(history.size, key = { "h" + history[it].index + history[it].value.mediaId }) { k ->
+                    val (i, q) = history[k]
+                    QueueRow(q, byUri, now = false, playing = false, heard = true, onClick = { app.player.playFromHistory(i) }, onRemove = null)
+                }
+            }
             state.queue.getOrNull(state.index)?.let { q ->
                 item(key = "now") {
-                    Text("En cours", style = MaterialTheme.typography.labelLarge, color = Ink.Muted, modifier = Modifier.padding(start = 20.dp, top = 4.dp, bottom = 6.dp))
+                    Text("En cours", style = MaterialTheme.typography.labelLarge, color = Ink.Muted,
+                        modifier = Modifier.padding(start = 20.dp, top = if (history.isEmpty()) 4.dp else 16.dp, bottom = 6.dp))
                     GlassSurface(Modifier.fillMaxWidth().padding(horizontal = 12.dp), rounded(18.dp), strong = true) {
                         QueueRow(q, byUri, now = true, playing = state.isPlaying, onClick = { app.player.togglePlay() }, onRemove = null)
                     }
                 }
             }
-            if (upcoming.isNotEmpty()) item(key = "next-title") {
+            if (shown.isNotEmpty()) item(key = "next-title") {
                 Text(if (state.shuffle) "À suivre · ordre aléatoire" else "À suivre", style = MaterialTheme.typography.labelLarge, color = Ink.Muted,
                     modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 6.dp))
             }
-            items(upcoming.size, key = { "q" + upcoming[it].index + upcoming[it].value.mediaId }) { k ->
-                val (i, q) = upcoming[k]
-                QueueRow(q, byUri, now = false, playing = false, number = k + 1, onClick = { app.player.skipTo(i) }, onRemove = { app.player.removeAt(i) })
+            items(shown.size, key = { keys[it] }) { k ->
+                val (i, q) = shown[k]
+                val key = keys[k]
+                val lifted = key == liftedKey
+                val lift by androidx.compose.animation.core.animateFloatAsState(if (key == dragKey) 1f else 0f, label = "lift")
+                Box(
+                    Modifier
+                        .then(if (lifted) Modifier else Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null))
+                        .zIndex(if (lifted) 1f else 0f)
+                        .graphicsLayer {
+                            if (lifted) translationY = dragY
+                            // Picked up: a little bigger and above the others, like a card lifted off the table.
+                            scaleX = 1f + 0.03f * lift; scaleY = scaleX
+                            shadowElevation = 18.dp.toPx() * lift
+                            shape = rounded(14.dp); clip = lift > 0f
+                        }
+                        .background(Ink.Surface.copy(alpha = lift), rounded(14.dp)),
+                ) {
+                    QueueRow(
+                        q, byUri, now = false, playing = false,
+                        onClick = { app.player.skipTo(i) }, onRemove = { app.player.removeAt(i) },
+                        handle = Modifier.pointerInput(key) {
+                            val tracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
+                            var total = 0f
+                            detectDragGestures(
+                                onDragStart = {
+                                    local = latestUpcoming
+                                    dragCur = latestCur
+                                    dragY = 0f; total = 0f
+                                    tracker.resetTracking()
+                                    dragKey = key; liftedKey = key
+                                    haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                                },
+                                onDragEnd = { finish(tracker.calculateVelocity().y) },
+                                onDragCancel = { finish(0f) },
+                            ) { change, amount ->
+                                change.consume()
+                                total += amount.y
+                                tracker.addPosition(change.uptimeMillis, androidx.compose.ui.geometry.Offset(0f, total))
+                                dragY += amount.y
+                                trySwap()
+                            }
+                        },
+                    )
+                }
             }
         }
     }
 }
 
+/** Stable keys for queue rows: the song plus its occurrence (a song can be queued twice), not its index. */
+private fun queueKeys(l: List<IndexedValue<fr.offlinetune.playback.QueueEntry>>): List<String> {
+    val seen = HashMap<String, Int>()
+    return l.map { val n = (seen[it.value.mediaId] ?: 0) + 1; seen[it.value.mediaId] = n; "u:${it.value.mediaId}#$n" }
+}
+
 @Composable
 private fun QueueRow(
     q: fr.offlinetune.playback.QueueEntry, byUri: Map<String, fr.offlinetune.library.LibTrack>, now: Boolean, playing: Boolean,
-    number: Int? = null, onClick: () -> Unit, onRemove: (() -> Unit)?,
+    heard: Boolean = false, onClick: () -> Unit, onRemove: (() -> Unit)?, handle: Modifier? = null,
 ) {
     val t = byUri[q.mediaId]
     Row(
-        Modifier.fillMaxWidth().clip(rounded(14.dp)).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 8.dp),
+        Modifier.fillMaxWidth().clip(rounded(14.dp)).clickable(onClick = onClick)
+            // Already heard: faded and slightly blurred, still readable and tappable.
+            .then(if (heard) Modifier.alpha(0.45f).blur(0.8.dp) else Modifier)
+            .padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(number?.toString() ?: "", style = MaterialTheme.typography.labelMedium, color = Ink.Muted,
-            modifier = Modifier.width(26.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
         Box {
             CoverImage(fr.offlinetune.ui.Covers.key(t?.coverUri ?: q.artworkUri, q.mediaId), rounded(10.dp), Modifier.size(50.dp), size = 128)
             if (now) Box(Modifier.size(50.dp).clip(rounded(10.dp)).background(Color.Black.copy(alpha = 0.45f)), contentAlignment = Alignment.Center) {
@@ -461,7 +697,10 @@ private fun QueueRow(
         (q.durationMs ?: t?.durationMs)?.let { d ->
             Text(formatDuration(d), style = MaterialTheme.typography.labelMedium, color = Ink.Muted, modifier = Modifier.padding(horizontal = 6.dp))
         }
-        if (onRemove != null) IconButton(onClick = onRemove) { Icon(Icons.Rounded.Close, "Retirer de la file", tint = Ink.Muted) }
+        if (onRemove != null) IconButton(onClick = onRemove) { Icon(Icons.Rounded.Close, "Retirer de la file", tint = Ink.Muted, modifier = Modifier.size(20.dp)) }
+        if (handle != null) Box(Modifier.size(48.dp).then(handle), contentAlignment = Alignment.Center) {
+            Icon(Icons.Rounded.DragHandle, "Déplacer", tint = Ink.Muted)
+        }
     }
 }
 
@@ -528,10 +767,15 @@ private fun SpeedRow(current: Float, onSpeed: (Float) -> Unit) {
 }
 
 @Composable
-private fun BarButton(icon: ImageVector, label: String, active: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+private fun BarButton(
+    icon: ImageVector, label: String, active: Boolean = false, enabled: Boolean = true, onLongClick: (() -> Unit)? = null, onClick: () -> Unit,
+) {
     val tint = when { !enabled -> Ink.Muted.copy(alpha = 0.5f); active -> MaterialTheme.colorScheme.primary; else -> Ink.Text }
     Column(
-        Modifier.clickable(enabled = enabled, onClick = onClick).padding(horizontal = 12.dp, vertical = 6.dp),
+        // Long press stays available when disabled, so the 8D sheet can explain why.
+        Modifier.combinedClickable(enabled = enabled || onLongClick != null, onClick = { if (enabled) onClick() }, onLongClick = onLongClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Icon(icon, null, tint = tint)
@@ -615,5 +859,30 @@ private fun TransportRow(playing: Boolean, onPrev: () -> Unit, onBack: () -> Uni
         RoundButton(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, if (playing) "Pause" else "Lecture", 94.dp, filled = true, onClick = onPlay)
         RoundButton(Icons.Rounded.FastForward, "Avancer de 10 s", 66.dp, filled = true, onClick = onFwd)
         RoundButton(Icons.Rounded.SkipNext, "Suivant", 48.dp, onClick = onNext)
+    }
+}
+
+/** « Son 8D » sheet (long press on the bar button): on/off, rotation speed, intensity. */
+@Composable
+private fun EightDSheet(dsp: fr.offlinetune.core.dsp.DspSettings, blocked: String?, update: ((fr.offlinetune.core.dsp.DspSettings) -> fr.offlinetune.core.dsp.DspSettings) -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 28.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Son 8D", style = MaterialTheme.typography.headlineSmall)
+                Text(blocked ?: "Le son tourne autour de votre tête (au casque)", style = MaterialTheme.typography.bodyMedium, color = Ink.Muted)
+            }
+            androidx.compose.material3.Switch(checked = dsp.eightD, enabled = blocked == null,
+                onCheckedChange = { v -> update { it.copy(eightD = v, spatial = if (v) "OFF" else it.spatial) } })
+        }
+        Spacer(Modifier.height(20.dp))
+        val period = dsp.eightDPeriodSec.coerceIn(4f, 20f)
+        Row { Text("Vitesse de rotation", Modifier.weight(1f)); Text("${period.roundToInt()} s par tour", color = Ink.Muted) }
+        androidx.compose.material3.Slider(value = period, onValueChange = { v -> update { it.copy(eightDPeriodSec = v.roundToInt().toFloat()) } },
+            valueRange = 4f..20f, steps = 15, enabled = blocked == null)
+        Spacer(Modifier.height(8.dp))
+        val depth = dsp.eightDDepth.coerceIn(0f, 1f)
+        Row { Text("Intensité", Modifier.weight(1f)); Text("${(depth * 100).roundToInt()} %", color = Ink.Muted) }
+        androidx.compose.material3.Slider(value = depth, onValueChange = { v -> update { it.copy(eightDDepth = (v * 20).roundToInt() / 20f) } },
+            valueRange = 0f..1f, steps = 19, enabled = blocked == null)
     }
 }

@@ -38,7 +38,9 @@ class CrossfadeController(private val context: Context) {
         @Volatile var bassCut = 0f
         /** Feeds the « Spectre » visualizer: only the current deck does. */
         @Volatile var tap = false
-        val player: ExoPlayer = buildPlayer(context, handleFocus, { tap }) { bassCut }
+        /** 8D: this deck's processor takes up the shared rotation when asked (creation, fade start). */
+        val phaseLink = PhaseLink()
+        val player: ExoPlayer = buildPlayer(context, handleFocus, { tap }, phaseLink = phaseLink) { bassCut }
 
         /** What the MediaSession exposes for this deck: adds pause/resume fades and crossfade on manual skip. */
         val session: Player = object : ForwardingPlayer(player) {
@@ -75,7 +77,13 @@ class CrossfadeController(private val context: Context) {
         /** [next] is loaded on the incoming song, paused, waiting for the fade to begin. */
         class Preparing(val next: Deck, val manual: Boolean, val fromId: String, val auto: DjPlan?) : Xf
         /** [out] finishes the outgoing song while the current deck plays the incoming one. */
-        class Fading(val out: Deck, val start: Long, val durationMs: Long) : Xf
+        class Fading(val out: Deck, val durationMs: Long, val inFrom: Long, val outIndex: Int) : Xf {
+            /** When the incoming song was first heard: the fade clock starts there (see [Fades.fadeProgress]). */
+            var audibleSince: Long? = null
+            /** The outgoing song reached its end: its deck stays silent from then on. */
+            var outEnded = false
+            val created = SystemClock.elapsedRealtime()
+        }
     }
     private var xf: Xf = Xf.Idle
 
@@ -90,7 +98,7 @@ class CrossfadeController(private val context: Context) {
 
     private fun applyVolume() {
         cur.player.volume = fadeGain * xfadeGain
-        (xf as? Xf.Fading)?.out?.player?.volume = fadeGain * outGain
+        (xf as? Xf.Fading)?.let { it.out.player.volume = if (it.outEnded) 0f else fadeGain * outGain }
     }
 
     /** On the current deck only. */
@@ -121,7 +129,12 @@ class CrossfadeController(private val context: Context) {
     private fun step() {
         when (val s = xf) {
             is Xf.Fading -> {
-                val t = (SystemClock.elapsedRealtime() - s.start).toFloat() / s.durationMs
+                val now = SystemClock.elapsedRealtime()
+                // An audio output takes a moment to start: the fade waits until the incoming song is really heard.
+                if (s.audibleSince == null && (cur.player.currentPosition > s.inFrom + 20 || now - s.created > 3000)) s.audibleSince = now
+                val o = s.out.player
+                if (!s.outEnded && (o.currentMediaItemIndex != s.outIndex || o.duration > 0 && o.duration - o.currentPosition < 60)) endOut(s)
+                val t = Fades.fadeProgress(now, s.audibleSince, s.durationMs)
                 val (gIn, gOut) = Fades.crossfadeGains(t)
                 xfadeGain = gIn; outGain = gOut
                 applyVolume()
@@ -152,7 +165,7 @@ class CrossfadeController(private val context: Context) {
                 when {
                     s.manual -> start(s, settings.crossfadeSec * 1000L)
                     s.auto != null -> if (a.currentPosition >= s.auto.startAtMs) start(s, minOf(s.auto.fadeMs, remaining))
-                    else -> if (remaining <= settings.crossfadeSec * 1000L) start(s, remaining)
+                    else -> if (remaining <= fallbackSec(settings) * 1000L) start(s, remaining)
                 }
             }
             Xf.Idle -> {
@@ -160,12 +173,24 @@ class CrossfadeController(private val context: Context) {
                 val a = cur.player
                 val id = a.currentMediaItem?.mediaId
                 if (id != noRetryId) noRetryId = null
+                // Bit-perfect: songs go out untouched, one after the other — no crossfade, no tempo change.
+                if (BitPerfect.active) { if (a.playbackParameters.speed != 1f) a.playbackParameters = PlaybackParameters(1f, 1f); return }
                 if (!a.isPlaying || a.repeatMode == Player.REPEAT_MODE_ONE || !a.hasNextMediaItem() || id == null || noRetryId != null) return
                 if (st.autoMix) {
                     val plan = autoPlan()
-                    if (plan != null && a.currentPosition >= plan.startAtMs - Fades.PREPARE_LEAD_MS && a.currentPosition < plan.startAtMs + plan.fadeMs) {
-                        prepare(a.nextMediaItemIndex, manual = false, startPos = plan.inStartMs, auto = plan)
+                    val pos = a.currentPosition
+                    if (plan != null && !Fades.autoMixPlanUnusable(plan.startAtMs, plan.fadeMs, pos)) {
+                        if (pos >= plan.startAtMs - Fades.PREPARE_LEAD_MS) prepare(a.nextMediaItemIndex, manual = false, startPos = plan.inStartMs, auto = plan)
+                        return
                     }
+                    if (plan != null) {
+                        // Its transition is already over (seek into the end): only silence is left, a short fade.
+                        val quick = DjPlan(startAtMs = pos, fadeMs = QUICK_FADE_MS, inStartMs = plan.inStartMs, inSpeed = 1.0, beatMs = null)
+                        prepare(a.nextMediaItemIndex, manual = false, startPos = plan.inStartMs, auto = quick)
+                        return
+                    }
+                    // Not analysed in time: the plain crossfade rather than a hard cut.
+                    if (Fades.shouldPrepareCrossfade(a.duration, pos, fallbackSec(st) * 1000L)) prepare(a.nextMediaItemIndex, manual = false, startPos = 0, auto = null)
                     return
                 }
                 if (!st.crossfadeEnabled || st.crossfadeSec == 0) return
@@ -179,7 +204,7 @@ class CrossfadeController(private val context: Context) {
     private fun crossfadeSkip(next: Boolean): Boolean {
         val s = settings
         val a = cur.player
-        if (!s.crossfadeEnabled || !s.crossfadeOnSkip || s.crossfadeSec == 0 || !a.isPlaying || xf != Xf.Idle) return false
+        if (BitPerfect.active || !s.crossfadeEnabled || !s.crossfadeOnSkip || s.crossfadeSec == 0 || !a.isPlaying || xf != Xf.Idle) return false
         if (next && !a.hasNextMediaItem()) return false
         if (!next && !a.hasPreviousMediaItem()) return false
         prepare(if (next) a.nextMediaItemIndex else a.previousMediaItemIndex, manual = true, startPos = 0, auto = null)
@@ -204,7 +229,7 @@ class CrossfadeController(private val context: Context) {
     }
 
     // --- Mix automatique: analyse the end of the current track and the start of the next one ---
-    private var planKey: String? = null
+    @Volatile private var planKey: String? = null
     @Volatile private var plan: DjPlan? = null
     private val analysis = java.util.concurrent.Executors.newSingleThreadExecutor()
     private var djPlan: DjPlan? = null
@@ -223,11 +248,15 @@ class CrossfadeController(private val context: Context) {
             val manual = settings.crossfadeSec.coerceAtLeast(2) * 1000L
             val tailStart = (dur - 40_000).coerceAtLeast(0)
             analysis.execute {
-                // Loudness (100 ms) for the outro/silences, fine envelope (10 ms) for the tempo and the beats.
-                val out = AudioAnalyzer.envelope(context, c.mediaId, tailStart, dur) ?: FloatArray(0)
-                val inn = AudioAnalyzer.envelope(context, next.mediaId, 0, 15_000) ?: FloatArray(0)
+                // Song changed since: skipped, so stale analyses never hold up the one that is needed.
+                if (planKey != key) return@execute
+                // One decode per track: fine envelope (10 ms) for the tempo and the beats, merged into 100 ms windows
+                // for the outro and the silences.
                 val outFine = AudioAnalyzer.envelope(context, c.mediaId, tailStart, dur, 10)
+                if (planKey != key) return@execute
                 val inFine = AudioAnalyzer.envelope(context, next.mediaId, 0, 20_000, 10)
+                val out = outFine?.let { fr.offlinetune.core.playback.AutoMix.downsampleDb(it, 10) } ?: FloatArray(0)
+                val inn = inFine?.let { fr.offlinetune.core.playback.AutoMix.downsampleDb(it, 10).let { e -> e.copyOf(minOf(150, e.size)) } } ?: FloatArray(0)
                 val outBeats = outFine?.let { fr.offlinetune.core.playback.BeatAnalyzer.analyze(it) }?.let { it.copy(firstBeatMs = it.firstBeatMs + tailStart) }
                 val inBeats = inFine?.let { fr.offlinetune.core.playback.BeatAnalyzer.analyze(it) }
                 val p = fr.offlinetune.core.playback.DjMix.plan(outBeats, inBeats, out, tailStart, dur, inn, manual)
@@ -251,7 +280,14 @@ class CrossfadeController(private val context: Context) {
         // The outgoing deck only finishes its song, on its own.
         a.player.removeListener(curListener)
         listeners.forEach { a.player.removeListener(it) }
-        a.player.pauseAtEndOfMediaItems = true
+        // Not pauseAtEndOfMediaItems: set while the player already reads the next song, it empties the audio output
+        // (a cut). The outgoing deck is silenced instead as soon as its song ends (see endOut).
+        val outIndex = a.player.currentMediaItemIndex
+        a.player.addListener(object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
+                (xf as? Xf.Fading)?.takeIf { it.out === a && !it.outEnded }?.let { endOut(it) }
+            }
+        })
         a.player.setAudioAttributes(AUDIO_ATTRIBUTES, false)
         a.player.setHandleAudioBecomingNoisy(false)
         a.tap = false
@@ -259,17 +295,30 @@ class CrossfadeController(private val context: Context) {
         b.player.setAudioAttributes(AUDIO_ATTRIBUTES, true)
         b.player.setHandleAudioBecomingNoisy(true)
         b.tap = true
+        // Both decks have about a full output buffer ahead of what is heard: the incoming one takes up the outgoing
+        // one's position now, so the two songs turn together during the fade.
+        b.phaseLink.resync = true
         cur = b
         djPlan = p.auto
         if (p.auto != null) { b.bassCut = BASS_CUT; a.bassCut = 0f }
         xfadeGain = 0f; outGain = 1f
-        xf = Xf.Fading(a, SystemClock.elapsedRealtime(), fadeMs)
+        xf = Xf.Fading(a, fadeMs, inFrom = b.player.currentPosition, outIndex = outIndex)
         applyVolume()
         b.player.addListener(curListener)
         listeners.forEach { b.player.addListener(it) }
         b.player.play()
         onSwap(b.session)
     }
+
+    /** The outgoing song is over: its deck is silenced and stopped before it can play anything of the next song. */
+    private fun endOut(s: Xf.Fading) {
+        s.outEnded = true
+        s.out.player.volume = 0f
+        s.out.player.pause()
+    }
+
+    /** Fade length when the crossfade is a stand-in for « Mix automatique » (its own toggle is hidden then). */
+    private fun fallbackSec(st: AppSettings) = if (st.crossfadeSec > 0) st.crossfadeSec else FALLBACK_SEC
 
     private fun cancelCrossfade() {
         when (val s = xf) {
@@ -288,7 +337,7 @@ class CrossfadeController(private val context: Context) {
 
     private fun playWithFade() {
         cancelFade()
-        if (!settings.pauseFade) { fadeGain = 1f; applyVolume(); main.play(); return }
+        if (!settings.pauseFade || BitPerfect.active) { fadeGain = 1f; applyVolume(); main.play(); return }
         fadeGain = 0f; applyVolume()
         main.play()
         animateFade(to = 1f) {}
@@ -297,7 +346,7 @@ class CrossfadeController(private val context: Context) {
     /** Fades both decks down together, then pauses (the crossfade is dropped by the current deck's listener). */
     private fun pauseWithFade() {
         cancelFade()
-        if (!settings.pauseFade || !main.isPlaying) { main.pause(); fadeGain = 1f; applyVolume(); return }
+        if (!settings.pauseFade || BitPerfect.active || !main.isPlaying) { main.pause(); fadeGain = 1f; applyVolume(); return }
         animateFade(to = 0f) { main.pause(); fadeGain = 1f; applyVolume() }
     }
 
@@ -330,19 +379,48 @@ class CrossfadeController(private val context: Context) {
 
     companion object {
         private const val PAUSE_FADE_MS = 250L
+        private const val QUICK_FADE_MS = 2000L
+        private const val FALLBACK_SEC = 8
         private const val BASS_CUT = -24f
         private val AUDIO_ATTRIBUTES = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
 
-        fun buildPlayer(context: Context, handleFocus: Boolean, tap: () -> Boolean = { false }, bassCut: () -> Float = { 0f }): ExoPlayer {
+        fun buildPlayer(
+            context: Context, handleFocus: Boolean, tap: () -> Boolean = { false }, phaseLink: PhaseLink = PhaseLink(), bassCut: () -> Float = { 0f },
+        ): ExoPlayer {
+            // Which song the processor's samples belong to, told by the renderer (ReplayGain at the right sample).
+            val tracker = StreamGainTracker()
             val renderers = object : DefaultRenderersFactory(context) {
+                override fun buildAudioRenderers(
+                    context: Context, extensionRendererMode: Int, mediaCodecSelector: androidx.media3.exoplayer.mediacodec.MediaCodecSelector,
+                    enableDecoderFallback: Boolean, audioSink: AudioSink, eventHandler: android.os.Handler,
+                    eventListener: androidx.media3.exoplayer.audio.AudioRendererEventListener, out: java.util.ArrayList<androidx.media3.exoplayer.Renderer>,
+                ) {
+                    out += GainRenderer(context, codecAdapterFactory, mediaCodecSelector, enableDecoderFallback, eventHandler, eventListener, audioSink, tracker)
+                    // Fallback for what the phone cannot decode (ALAC, AC3/E-AC-3, DTS, TrueHD): FFmpeg. (No ReplayGain for
+                    // these songs: this renderer is final and reports no song boundary; the gain stays neutral.)
+                    out += androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer(eventHandler, eventListener, audioSink)
+                }
+
                 override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
-                    DefaultAudioSink.Builder(context).setAudioProcessors(arrayOf(DspAudioProcessor(bassCut, tap)))
+                    BitPerfectGuardSink(context, DefaultAudioSink.Builder(context).setAudioProcessors(arrayOf(DspAudioProcessor(bassCut, tap, tracker, phaseLink)))
                         // Tempo changes (Mix automatique) done by the audio output itself: smooth, no restart of
                         // the sound processing, so no hiccup while the tempo eases back.
                         .setEnableAudioTrackPlaybackParams(true)
-                        .build()
+                        // Without this the output buffer holds seconds of sound (see AudioBuffer).
+                        .setAudioTrackBufferSizeProvider(AudioBuffer.provider)
+                        .build())
+            }
+            // ExoPlayer's own file readers, then the app's for AIFF and DSF (which it has none for).
+            val extractors = object : androidx.media3.extractor.ExtractorsFactory {
+                private val defaults = androidx.media3.extractor.DefaultExtractorsFactory()
+                private fun own() = arrayOf<androidx.media3.extractor.Extractor>(fr.offlinetune.playback.formats.AiffExtractor(), fr.offlinetune.playback.formats.DsfExtractor())
+                override fun createExtractors() = defaults.createExtractors() + own()
+                override fun createExtractors(uri: android.net.Uri, responseHeaders: Map<String, List<String>>) =
+                    defaults.createExtractors(uri, responseHeaders) + own()
             }
             return ExoPlayer.Builder(context, renderers)
+                // WMA / APE / WavPack / DFF: converted to WAV on first play, then read from the cache.
+                .setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(fr.offlinetune.playback.formats.TranscodingDataSource.Factory(context), extractors))
                 .setAudioAttributes(AUDIO_ATTRIBUTES, handleFocus)
                 .setHandleAudioBecomingNoisy(handleFocus)
                 .setWakeMode(C.WAKE_MODE_LOCAL)

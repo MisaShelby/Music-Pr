@@ -65,4 +65,19 @@ class LibraryScannerTest {
         scanner.scan(tree, first.associateBy { it.uri })
         assertEquals(3, calls)
     }
+
+    @Test fun `an animated cover in the folder is linked, also for songs already known`() {
+        val dir = Node("root", listOf(Node("Album", listOf(Node("a.mp3"), Node("cover.jpg"), Node("Cover.MP4")))))
+        val first = LibraryScanner(::tags).scan(dir, emptyMap()).single()
+        assertEquals("u:Cover.MP4", first.videoCoverUri)
+        // Rescan with the song unchanged (taken from the cache): still linked.
+        val again = LibraryScanner(::tags).scan(dir, mapOf(first.uri to first.copy(videoCoverUri = null))).single()
+        assertEquals("u:Cover.MP4", again.videoCoverUri)
+        assertNull(LibraryScanner(::tags).scan(tree, emptyMap()).first { it.uri.endsWith(".opus") }.videoCoverUri)
+    }
+
+    @Test fun `a library cache from before animated covers still reads`() {
+        val old = """{"uri":"u","title":"t","artist":"a","album":null,"albumArtist":null,"year":null,"trackNumber":null,"durationMs":null,"lrcUri":null,"coverUri":null,"lastModified":1}"""
+        assertNull(fr.offlinetune.core.net.LenientJson.decodeFromString(LibTrack.serializer(), old).videoCoverUri)
+    }
 }

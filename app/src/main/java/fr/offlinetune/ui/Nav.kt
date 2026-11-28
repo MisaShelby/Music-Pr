@@ -1,5 +1,6 @@
 package fr.offlinetune.ui
 
+import androidx.compose.material.icons.rounded.Home
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.slideInVertically
@@ -39,8 +40,8 @@ import fr.offlinetune.ui.settings.SettingsScreen
 import fr.offlinetune.ui.sound.SoundScreen
 
 private val DESTS = listOf(
+    NavItem("Accueil", Icons.Rounded.Home),
     NavItem("Biblio", Icons.Rounded.LibraryMusic),
-    NavItem("Recherche", Icons.Rounded.Search),
     NavItem("Télécharger", Icons.Rounded.Download),
     NavItem("Paroles", Icons.Rounded.Lyrics),
     NavItem("Son", Icons.Rounded.Equalizer),
@@ -91,8 +92,8 @@ fun AppRoot(app: App, sharedText: String?, unlockTick: Int = 0, onSharedConsumed
             },
         ) { padding ->
             when (tab) {
-                0 -> LibraryScreen(padding)
-                1 -> LibraryScreen(padding, searchMode = true)
+                0 -> fr.offlinetune.ui.home.HomeScreen(padding, onOpenLibrary = { tab = 1 }, onOpenPlayer = { playerOpen = true }, onOpenDownload = { tab = 2 })
+                1 -> LibraryScreen(padding)
                 2 -> DownloadScreen(padding, pendingShare) { pendingShare = null }
                 3 -> fr.offlinetune.ui.lyrics.LyricsScreen(padding)
                 4 -> SoundScreen(padding)

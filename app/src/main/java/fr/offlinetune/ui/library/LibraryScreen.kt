@@ -1,5 +1,7 @@
 package fr.offlinetune.ui.library
 
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Favorite
 import fr.offlinetune.ui.theme.rounded
 import android.content.Intent
 import android.net.Uri
@@ -95,6 +97,7 @@ import fr.offlinetune.core.library.SortFields
 import fr.offlinetune.core.library.SortKey
 import fr.offlinetune.library.LibState
 import fr.offlinetune.library.LibTrack
+import fr.offlinetune.library.smartShuffled
 import fr.offlinetune.library.TrackFiles
 import fr.offlinetune.playback.PlayableTrack
 import fr.offlinetune.settings.TabPref
@@ -114,7 +117,7 @@ fun formatDuration(ms: Long?): String {
 }
 
 private enum class LibTab(val label: String) {
-    TITRES("Titres"), ALBUMS("Albums"), ARTISTES("Artistes"), PLAYLISTS("Playlists"), PLUS_ECOUTES("Plus écoutés"), RECENTS("Récents")
+    TITRES("Titres"), ALBUMS("Albums"), ARTISTES("Artistes"), PLAYLISTS("Playlists"), FAVORIS("Favoris"), PLUS_ECOUTES("Plus écoutés"), RECENTS("Récents")
 }
 
 private sealed interface Detail {
@@ -164,6 +167,17 @@ fun LibraryScreen(contentPadding: PaddingValues, searchMode: Boolean = false) {
         }
     }
 
+    // The home screen asks for a tab (Favoris, Récents…), a search or a playlist.
+    val request by app.libraryRequest.collectAsState()
+    LaunchedEffect(request) {
+        val r = request ?: return@LaunchedEffect
+        app.libraryRequest.value = null
+        tab = LibTab.entries.firstOrNull { it.name == r.tab }?.ordinal ?: 0
+        query = r.query ?: ""
+        detail = r.playlistUri?.let { uri -> Detail.Playlist(uri, app.library.playlists.value.firstOrNull { it.file.uri.toString() == uri }?.name ?: "") }
+    }
+    val favorites by app.library.favorites.collectAsState()
+
     info?.let { t -> TrackInfoScreen(app, t) { info = null }; return }
 
     BackHandler(enabled = selection.isNotEmpty()) { selection.clear() }
@@ -193,7 +207,7 @@ fun LibraryScreen(contentPadding: PaddingValues, searchMode: Boolean = false) {
             SelectionBar(
                 count = selection.size,
                 onPlay = { app.player.playList(selected().map { it.playable() }, 0); selection.clear() },
-                onShuffle = { app.player.playList(selected().shuffled().map { it.playable() }, 0); selection.clear() },
+                onShuffle = { app.player.playList(selected().smartShuffled(app.library.stats).map { it.playable() }, 0); selection.clear() },
                 onNext = { app.player.playNext(selected().map { it.playable() }); selection.clear() },
                 onEnd = { app.player.addToEnd(selected().map { it.playable() }); selection.clear() },
                 onPlaylist = { addTo = selected() },
@@ -233,7 +247,9 @@ fun LibraryScreen(contentPadding: PaddingValues, searchMode: Boolean = false) {
         }
 
         val onTrack: (List<LibTrack>, Int) -> Unit = { list, i ->
-            if (selection.isNotEmpty()) {
+            if (selection.isEmpty() && fr.offlinetune.library.Formats.blocked(list[i].uri)) {
+                Toast.makeText(context, "Format pas encore pris en charge (${fr.offlinetune.library.Formats.label(list[i].uri)})", Toast.LENGTH_SHORT).show()
+            } else if (selection.isNotEmpty()) {
                 val u = list[i].uri
                 if (u in selection) selection.remove(u) else selection.add(u)
             } else {
@@ -249,6 +265,11 @@ fun LibraryScreen(contentPadding: PaddingValues, searchMode: Boolean = false) {
             delete = { toDelete = listOf(it) },
             share = { files.share(listOf(it)) },
             info = { info = it },
+            isFavorite = { it.uri in favorites },
+            favorite = { t ->
+                val on = app.library.toggleFavorite(t.uri)
+                Toast.makeText(context, if (on) "Ajouté aux favoris" else "Retiré des favoris", Toast.LENGTH_SHORT).show()
+            },
         )
 
         when {
@@ -304,7 +325,7 @@ fun LibraryScreen(contentPadding: PaddingValues, searchMode: Boolean = false) {
                     LibTab.entries.forEachIndexed { i, t -> Tab(selected = tab == i, onClick = { tab = i }, text = { Text(t.label) }) }
                 }
                 if (libTab == LibTab.TITRES || libTab == LibTab.ALBUMS || libTab == LibTab.ARTISTES) {
-                    SortBar(pref, onChange = { setPref(it) })
+                    SortBar(pref, singles = libTab == LibTab.ALBUMS, onChange = { setPref(it) })
                 }
                 if (tracks.isEmpty() && state == LibState.Idle && libTab != LibTab.PLAYLISTS) {
                     EmptyHint("Aucun morceau trouvé dans ce dossier. Téléchargez un morceau ou choisissez un autre dossier dans Réglages.")
@@ -313,6 +334,7 @@ fun LibraryScreen(contentPadding: PaddingValues, searchMode: Boolean = false) {
                     LibTab.ALBUMS -> {
                         val groups = remember(filtered, pref, statsVersion) {
                             val g = filtered.groupBy { (it.album ?: "Sans album") to (it.albumArtist ?: it.artist) }
+                                .filter { (_, v) -> pref.singles || v.size > 1 }
                                 .map { (k, v) -> Group(k.first, "${k.second} · ${v.size} titre${if (v.size > 1) "s" else ""}", v.first(), v) }
                             LibrarySort.sort(g, pref.sort, pref.desc, ::groupFields)
                         }
@@ -326,6 +348,26 @@ fun LibraryScreen(contentPadding: PaddingValues, searchMode: Boolean = false) {
                         GroupList(groups, pref.grid) { gr -> detail = Detail.Artist(gr.name) }
                     }
                     LibTab.PLAYLISTS -> PlaylistsTab(app) { p -> detail = Detail.Playlist(p.file.uri, p.name) }
+                    LibTab.FAVORIS -> {
+                        val list = remember(tracks, favorites) { favorites.entries.sortedByDescending { it.value }.mapNotNull { byUri[it.key] } }
+                        if (list.isEmpty()) EmptyHint("Touchez ♡ dans le lecteur, ou « Ajouter aux favoris » dans le menu ⋮ d'un morceau.")
+                        else Column(Modifier.fillMaxSize()) {
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("${list.size} favori${if (list.size > 1) "s" else ""}", style = MaterialTheme.typography.labelLarge, color = Ink.Muted,
+                                    modifier = Modifier.padding(start = 8.dp).weight(1f))
+                                TextButton(onClick = {
+                                    scope.launch {
+                                        val p = app.library.playlists.value.firstOrNull { it.name == "Favoris" } ?: app.library.createPlaylist("Favoris")
+                                        if (p == null) { Toast.makeText(context, "Choisissez d'abord le dossier de la musique", Toast.LENGTH_SHORT).show(); return@launch }
+                                        val have = p.playable.map { it.uri }.toSet()
+                                        app.library.addToPlaylist(p, list.filter { it.uri !in have })
+                                        Toast.makeText(context, "Playlist « Favoris » à jour (.m3u8)", Toast.LENGTH_SHORT).show()
+                                    }
+                                }) { Text("Exporter en playlist") }
+                            }
+                            Box(Modifier.weight(1f)) { TrackList(app, list, grid = false, selection, actions, onTrack, onLong) }
+                        }
+                    }
                     LibTab.PLUS_ECOUTES -> {
                         val list = remember(tracks, statsVersion) { app.library.stats.mostPlayed(200).mapNotNull { byUri[it] } }
                         if (list.isEmpty()) EmptyHint("Les morceaux que vous écoutez le plus apparaîtront ici.")
@@ -392,10 +434,12 @@ class TrackActions(
     val delete: (LibTrack) -> Unit,
     val share: (LibTrack) -> Unit,
     val info: (LibTrack) -> Unit,
+    val isFavorite: (LibTrack) -> Boolean = { false },
+    val favorite: (LibTrack) -> Unit = {},
 )
 
 @Composable
-private fun SortBar(pref: TabPref, onChange: (TabPref) -> Unit) {
+private fun SortBar(pref: TabPref, singles: Boolean = false, onChange: (TabPref) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Box {
@@ -413,6 +457,10 @@ private fun SortBar(pref: TabPref, onChange: (TabPref) -> Unit) {
             }
         }
         TextButton(onClick = { onChange(pref.copy(desc = !pref.desc)) }) { Text(if (pref.desc) "Décroissant" else "Croissant") }
+        // Albums: show or hide the albums of a single song (kept with the rest of the sort).
+        if (singles) androidx.compose.material3.FilterChip(
+            selected = pref.singles, onClick = { onChange(pref.copy(singles = !pref.singles)) }, label = { Text("Singles") },
+        )
         Spacer(Modifier.weight(1f))
         IconButton(onClick = { onChange(pref.copy(grid = !pref.grid)) }) {
             Icon(if (pref.grid) Icons.Rounded.ViewList else Icons.Rounded.GridView, if (pref.grid) "Afficher en liste" else "Afficher en grille")
@@ -485,7 +533,7 @@ private fun TrackList(
     LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(bottom = 16.dp)) {
         if (list.size > 1 && selection.isEmpty()) item {
             Row(
-                Modifier.fillMaxWidth().clickable { app.player.playList(list.shuffled().map { it.playable() }, 0) }.padding(horizontal = 20.dp, vertical = 12.dp),
+                Modifier.fillMaxWidth().clickable { app.player.playList(list.smartShuffled(app.library.stats).map { it.playable() }, 0) }.padding(horizontal = 20.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(Icons.Rounded.Shuffle, null, tint = MaterialTheme.colorScheme.primary)
@@ -529,7 +577,9 @@ fun TrackRow(
                     else -> Color.Transparent
                 },
             )
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick).padding(start = 10.dp, end = 2.dp, top = 9.dp, bottom = 9.dp),
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            // End: the 3-dot button stays left of the fast scroller's handle (8 + 16 = HANDLE_TOUCH_WIDTH).
+            .padding(start = 10.dp, end = 16.dp, top = 9.dp, bottom = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box {
@@ -548,7 +598,10 @@ fun TrackRow(
                 color = if (playing) accent else Ink.Text,
             )
             Text(
-                listOfNotNull(t.artist, t.album?.takeIf { it.isNotBlank() }).joinToString(" · "),
+                listOfNotNull(
+                    t.artist, t.album?.takeIf { it.isNotBlank() },
+                    if (!fr.offlinetune.library.Formats.blocked(t.uri)) null else "${fr.offlinetune.library.Formats.label(t.uri)} · pas encore pris en charge",
+                ).joinToString(" · "),
                 maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp), color = Ink.Muted,
             )
         }
@@ -594,6 +647,11 @@ private fun TrackActionsSheet(t: LibTrack, playing: Boolean, actions: TrackActio
                 ActionTile(Icons.Rounded.Share, "Partager", Modifier.weight(1f)) { run(actions.share) }
             }
             Spacer(Modifier.height(16.dp))
+            val fav = actions.isFavorite(t)
+            SheetItem(
+                if (fav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                if (fav) "Retirer des favoris" else "Ajouter aux favoris", "Liste « Favoris » de la Bibliothèque et de l'Accueil",
+            ) { run(actions.favorite) }
             SheetItem(Icons.Rounded.Info, "Infos et modification", "Titre, artiste, album, pochette, paroles") { run(actions.info) }
             androidx.compose.material3.HorizontalDivider(Modifier.padding(vertical = 6.dp), color = Color.White.copy(alpha = 0.08f))
             SheetItem(Icons.Rounded.Delete, "Supprimer du téléphone", "Le fichier est effacé définitivement", danger = true) { run(actions.delete) }

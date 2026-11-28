@@ -9,6 +9,29 @@ import java.io.File
 
 /** Rewrites the tags of a file already in the library (no re-encoding). [cover]/[lyrics] null = keep existing. */
 object TagEditor {
+    /** ISRC, barcode (UPC/EAN), label, copyright as found in a file. */
+    data class Extras(val isrc: String?, val barcode: String?, val label: String?, val copyright: String?)
+
+    /** The [Extras] of an .opus/.ogg/.mp3/.m4a file; null for other formats or an unreadable file. */
+    fun readExtras(file: File): Extras? = runCatching {
+        when (file.extension.lowercase()) {
+            "opus", "ogg" -> OggReader.inspect(file).comments.let { c ->
+                fun g(vararg keys: String) = keys.firstNotNullOfOrNull { k -> c[k]?.firstOrNull()?.takeIf { it.isNotBlank() } }
+                Extras(g("ISRC"), g("BARCODE", "UPC", "EAN"), g("LABEL", "ORGANIZATION", "PUBLISHER"), g("COPYRIGHT"))
+            }
+            "mp3" -> {
+                val data = file.readBytes()
+                val size = if (data.size > 10 && data[0] == 'I'.code.toByte() && data[1] == 'D'.code.toByte() && data[2] == '3'.code.toByte())
+                    ((data[6].toInt() and 0x7F) shl 21) or ((data[7].toInt() and 0x7F) shl 14) or ((data[8].toInt() and 0x7F) shl 7) or (data[9].toInt() and 0x7F)
+                else 0
+                val frames = if (size > 0) Id3Writer.parseFrames(data.copyOfRange(10, minOf(data.size, 10 + size))) else emptyMap()
+                Extras(frames["TSRC"], Id3Writer.txxx(data, "BARCODE"), frames["TPUB"], frames["TCOP"])
+            }
+            "m4a", "mp4", "aac" -> Mp4Tags.read(file).let { Extras(it["----:ISRC"], it["----:BARCODE"], it["----:LABEL"], it["cprt"]) }
+            else -> null
+        }
+    }.getOrNull()
+
     fun write(file: File, info: TrackInfo, cover: ByteArray?, lyrics: String?) {
         val tmp = File(file.parentFile, file.name + ".edit")
         try {
@@ -22,6 +45,9 @@ object TagEditor {
                         "ALBUMARTIST" to (info.albumArtist ?: ""), "DATE" to (info.year?.toString() ?: ""),
                         "TRACKNUMBER" to (info.trackNumber?.toString() ?: ""), "GENRE" to (info.genre ?: ""),
                         "LYRICS" to (keepLyrics ?: ""),
+                    ) + listOfNotNull( // null = keep what the file has
+                        info.isrc?.let { "ISRC" to it }, info.barcode?.let { "BARCODE" to it },
+                        info.label?.let { "LABEL" to it }, info.copyright?.let { "COPYRIGHT" to it },
                     )
                     // Every other comment (ReplayGain/R128, disc number, composer, MusicBrainz...) is kept.
                     val managed = edited.map { it.first }.toSet() + "METADATA_BLOCK_PICTURE"

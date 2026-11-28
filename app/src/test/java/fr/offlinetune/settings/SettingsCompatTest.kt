@@ -15,5 +15,16 @@ class SettingsCompatTest {
         assertNull(s.spotifyId)
         assertNull(s.spotifyKeys)
         assertEquals("a" to "b", s.copy(spotifyId = "a", spotifySecret = "b").spotifyKeys)
+        // Lot 2 fields default when absent.
+        assertEquals(false, s.dsp.eightD)
+        assertEquals("OFF", s.dsp.spatial)
+        assertEquals(8f, s.dsp.eightDPeriodSec)
+        assertEquals("OFF", s.replayGainMode)
+        assertEquals(true, s.replayGainNoClip)
+        assertEquals(false, s.bitPerfect)
+        // Lot 3.
+        assertEquals(fr.offlinetune.ui.home.HomeSection.entries.map { it.name }, s.homeSections)
+        assertEquals(emptySet<String>(), s.homeHidden)
+        assertEquals(true, fr.offlinetune.settings.TabPref().singles)
     }
 }

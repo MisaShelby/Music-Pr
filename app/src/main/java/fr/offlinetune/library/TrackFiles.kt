@@ -156,6 +156,16 @@ class TrackFiles(private val context: Context, private val library: LibraryRepos
      * gets one and shares its folder is moved into a new « Artiste - Titre » folder when the storage allows it.
      * [lyrics]: null = unchanged, "" = remove.
      */
+    /** ISRC, barcode, label, copyright currently in the file (read from a temporary copy); null if unknown. */
+    suspend fun readExtras(t: LibTrack): fr.offlinetune.core.tags.TagEditor.Extras? = withContext(Dispatchers.IO) {
+        val name = t.pathSegments.lastOrNull() ?: return@withContext null
+        val f = File(File(context.cacheDir, "edit").apply { mkdirs() }, "read-$name")
+        try {
+            resolver.openInputStream(Uri.parse(t.uri))?.use { input -> f.outputStream().use { input.copyTo(it) } } ?: return@withContext null
+            fr.offlinetune.core.tags.TagEditor.readExtras(f)
+        } catch (e: Exception) { null } finally { f.delete() }
+    }
+
     suspend fun save(t: LibTrack, info: TrackInfo, cover: ByteArray?, lyrics: String?) = withContext(Dispatchers.IO) {
         val name = t.pathSegments.lastOrNull() ?: "piste.${t.uri.substringAfterLast('.')}"
         val dir = File(context.cacheDir, "edit").apply { mkdirs() }

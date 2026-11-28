@@ -126,6 +126,20 @@ fun SettingsScreen(padding: PaddingValues) {
             s.autoMix,
         ) { v -> update { it.copy(autoMix = v) } }
         Toggle("Fondu à la pause et à la reprise", "Le son baisse doucement au lieu de s'arrêter net.", s.pauseFade) { v -> update { it.copy(pauseFade = v) } }
+        // Bit-perfect (DAC USB): the reason shows under the option when it cannot work right now.
+        val bitPerfect by fr.offlinetune.playback.BitPerfect.state.collectAsState()
+        val bpContext = androidx.compose.ui.platform.LocalContext.current
+        val bpReason = androidx.compose.runtime.remember(bitPerfect, s.bitPerfect) { fr.offlinetune.playback.BitPerfect.availability(bpContext) }
+        Toggle(
+            "Bit-perfect (DAC USB)",
+            when (val st = bitPerfect) {
+                is fr.offlinetune.playback.BitPerfectState.TrackNotAccepted -> "Ce morceau (${st.format}) n'est pas envoyé tel quel au DAC : l'appli ne sait l'envoyer tel quel qu'en 16 bits, à une fréquence que le DAC accepte."
+                is fr.offlinetune.playback.BitPerfectState.Pending -> "Prêt sur ${st.device} : s'applique à partir du prochain morceau."
+                is fr.offlinetune.playback.BitPerfectState.Active -> "Actif sur ${st.device} : le son part tel quel, sans rééchantillonnage ni effet. Égaliseur, 8D, normalisation et fondus sont en pause."
+                else -> bpReason ?: "Le son part tel quel vers le DAC, sans rééchantillonnage ni effet."
+            },
+            s.bitPerfect,
+        ) { v -> update { it.copy(bitPerfect = v) } }
         val btPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> update { it.copy(resumeOnBluetooth = ok) } }
         Toggle(
             "Lecture à la connexion Bluetooth",

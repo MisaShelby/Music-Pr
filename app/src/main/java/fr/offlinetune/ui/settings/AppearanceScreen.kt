@@ -172,6 +172,11 @@ fun AppearanceScreen(padding: PaddingValues, onBack: () -> Unit) {
         Section("Taille du texte", "${(look.textScale * 100).toInt()} %")
         Slider(look.textScale, { v -> set { it.copy(textScale = (v * 20).toInt() / 20f) } }, valueRange = 0.85f..1.3f, steps = 8)
 
+        Section("Pochettes animées")
+        SwitchRow("Animer les pochettes", "Si le dossier de l'album contient cover.mp4, elle tourne en boucle (sans son) dans le lecteur.", look.animatedCovers) { v ->
+            set { it.copy(animatedCovers = v) }
+        }
+
         Spacer(Modifier.height(16.dp))
         OutlinedButton(onClick = { set { Look() } }) { Text("Revenir au style d'origine") }
         Spacer(Modifier.height(32.dp))

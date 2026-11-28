@@ -22,13 +22,28 @@ data class DspSettings(
     val eqEnabled: Boolean = true,
     /** « Ton. » switch: bass/treble ignored when off (values kept). */
     val toneEnabled: Boolean = true,
+    /** « Son 8D »: the music turns around the head (see [EightD]). Exclusive with [spatial]. */
+    val eightD: Boolean = false,
+    /** Seconds per turn, 4…20. */
+    val eightDPeriodSec: Float = 8f,
+    /** Share of the mix that turns, 0…1. */
+    val eightDDepth: Float = 0.8f,
+    /** « Son spatial »: a [SpatialLevel] name. */
+    val spatial: String = "OFF",
 ) {
+    /** The spatial level in effect: none while 8D is on (they are exclusive). */
+    val spatialLevel: SpatialLevel get() = if (eightD) SpatialLevel.OFF else SpatialLevel.entries.firstOrNull { it.name == spatial } ?: SpatialLevel.OFF
+
     override fun equals(other: Any?) = other is DspSettings && enabled == other.enabled && preampDb == other.preampDb &&
         bands.contentEquals(other.bands) && bassDb == other.bassDb && trebleDb == other.trebleDb &&
         balance == other.balance && mono == other.mono && limiter == other.limiter &&
-        eqEnabled == other.eqEnabled && toneEnabled == other.toneEnabled
+        eqEnabled == other.eqEnabled && toneEnabled == other.toneEnabled &&
+        eightD == other.eightD && eightDPeriodSec == other.eightDPeriodSec && eightDDepth == other.eightDDepth && spatial == other.spatial
 
-    override fun hashCode() = listOf(enabled, preampDb, bands.contentHashCode(), bassDb, trebleDb, balance, mono, limiter, eqEnabled, toneEnabled).hashCode()
+    override fun hashCode() = listOf(
+        enabled, preampDb, bands.contentHashCode(), bassDb, trebleDb, balance, mono, limiter, eqEnabled, toneEnabled,
+        eightD, eightDPeriodSec, eightDDepth, spatial,
+    ).hashCode()
 
     companion object {
         val FREQUENCIES = doubleArrayOf(31.0, 62.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0)
@@ -37,7 +52,10 @@ data class DspSettings(
     }
 }
 
-/** The app's own sound processing: preamp → 10-band EQ → bass/treble shelves → mono → balance → soft limiter. */
+/**
+ * The app's own sound processing: ReplayGain → preamp → 10-band EQ → bass/treble shelves → 8D or spatial (stereo
+ * sources only) → mono → balance → soft limiter.
+ */
 class DspChain {
     private var settings = DspSettings()
     private var sampleRate = 0
@@ -47,11 +65,22 @@ class DspChain {
     private var preamp = 1.0
     private var gainL = 1.0
     private var gainR = 1.0
+    private var eightD: EightD? = null
+    private var spatial: Spatial? = null
+    /** ReplayGain factor actually applied, eased toward the requested one (~30 ms). */
+    private var rgNow = 1.0
+    private var rgStep = 0.0
+    /** No sound has gone through yet: the first buffer starts at the requested gain (no ramp from 1). */
+    private var rgFresh = true
 
     fun configure(s: DspSettings, sampleRate: Int, channels: Int) {
         if (sampleRate != this.sampleRate || channels != this.channels || filters.isEmpty()) {
             this.sampleRate = sampleRate; this.channels = channels
             filters = List(12) { Biquad(channels) }
+            eightD = if (channels == 2) EightD(sampleRate) else null
+            spatial = if (channels == 2) Spatial(sampleRate) else null
+            rgStep = 1 - kotlin.math.exp(-1.0 / (0.03 * sampleRate))
+            rgFresh = true
         }
         settings = s
         val nyquistLimit = 0.45 * sampleRate
@@ -69,19 +98,36 @@ class DspChain {
         gainR = if (b < 0) cos(-b * PI / 2) else 1.0
     }
 
-    /** In-place processing of [frames] interleaved frames. */
-    fun process(buf: FloatArray, frames: Int) {
+    /**
+     * In-place processing of [frames] interleaved frames. [gain] is the ReplayGain factor of the song these samples
+     * belong to (eased in when it changes); [phaseTurns] is where the 8D rotation stands at the first frame (see
+     * [RotationPhase]).
+     */
+    fun process(buf: FloatArray, frames: Int, gain: Float = 1f, phaseTurns: Double = 0.0) {
         val s = settings
         if (!s.enabled || channels == 0) return
         val ch = channels
         val stereo = ch == 2
+        val target = gain.toDouble()
+        if (rgFresh) { rgNow = target; rgFresh = false }
         for (f in 0 until frames) {
             val base = f * ch
+            rgNow += (target - rgNow) * rgStep
+            val pre = preamp * rgNow
             for (c in 0 until ch) {
-                var x = buf[base + c] * preamp
+                var x = buf[base + c] * pre
                 for (flt in active) x = flt.process(x, c)
                 buf[base + c] = x.toFloat()
             }
+        }
+        if (stereo) {
+            val period = s.eightDPeriodSec.coerceIn(4f, 20f).toDouble()
+            val step = 2 * PI / (period * sampleRate)
+            eightD?.process(buf, frames, 2 * PI * phaseTurns, step, s.eightDDepth, if (s.eightD) 1f else 0f)
+            spatial?.process(buf, frames, s.spatialLevel)
+        }
+        for (f in 0 until frames) {
+            val base = f * ch
             if (stereo) {
                 var l = buf[base].toDouble(); var r = buf[base + 1].toDouble()
                 if (s.mono) { val m = (l + r) / 2; l = m; r = m }
@@ -94,7 +140,7 @@ class DspChain {
         }
     }
 
-    fun reset() = filters.forEach { it.reset() }
+    fun reset() { filters.forEach { it.reset() }; rgFresh = true }
 
     private fun limit(x: Double): Double {
         val ax = abs(x)
